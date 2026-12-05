@@ -1,9 +1,12 @@
 """Shared test helpers (imported as `from helpers import ...`)."""
+import itertools
+import threading
 import time
 
 from pymongo import MongoClient
 from pymongo.errors import OperationFailure
 
+from app.execute import APIConnectionError
 from conftest import TEST_URI
 
 DAY = "2026-12-05"
@@ -54,3 +57,37 @@ def reserved_ent(db, n=1, amount=4500):
     seed_charge(db, f"ch_{n}", amount)
     assert claim(db, n, amount=amount) == "reserved"
     return db.entitlements.find_one({"_id": f"ch_{n}:full"})
+
+
+class FakeStripe:
+    """Stands in for the stripe module: Refund.create/retrieve with call counters.
+
+    Create is idempotent on idempotency_key like Stripe. `lose_replies=n` makes the next n
+    create calls register the refund and then raise APIConnectionError (reply lost).
+    """
+
+    def __init__(self, status="succeeded", lose_replies=0):
+        self.status = status
+        self.lose_replies = lose_replies
+        self.by_key = {}
+        self.create_calls = []
+        self.retrieve_calls = []
+        self._lock = threading.Lock()
+        self._ids = itertools.count(1)
+        self.Refund = self
+
+    def create(self, charge, amount, idempotency_key):
+        with self._lock:
+            self.create_calls.append({"charge": charge, "amount": amount, "key": idempotency_key})
+            if idempotency_key not in self.by_key:
+                self.by_key[idempotency_key] = {"id": f"re_{next(self._ids)}", "status": self.status}
+            refund = dict(self.by_key[idempotency_key])
+            if self.lose_replies > 0:
+                self.lose_replies -= 1
+                raise APIConnectionError("connection reset before reply")
+            return refund
+
+    def retrieve(self, refund_id):
+        with self._lock:
+            self.retrieve_calls.append(refund_id)
+            return next(dict(r) for r in self.by_key.values() if r["id"] == refund_id)
