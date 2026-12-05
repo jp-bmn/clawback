@@ -15,6 +15,9 @@ for you after a successful run: each charge `_id` (PLACEHOLDER_<order_id>) becom
 Stripe charge id and each customer gets `card_fingerprint`. It is idempotent and refuses to
 replace a non-placeholder `_id` with a different id unless --force.
 
+With --apply-seed, set MONGODB_URI_APP and MONGODB_DB to the intended target.
+If placeholder charges are already loaded, use a fresh database for the Stripe demo.
+
 TEST MODE ONLY: refuses to run unless STRIPE_SECRET_KEY starts with sk_test_ or rk_test_.
 Stripe forgets idempotency keys after about 24 hours, so a re-run later than that creates
 new test charges; keep the ids from the first run instead.
@@ -233,12 +236,18 @@ def execute_plan(client, plan):
             if ctoken.get(step["customer_id"]) == step["payment_method"]:
                 customers[step["customer_id"]] = {"card_fingerprint": fp}
         else:
-            client.Refund.create(
+            refund = client.Refund.create(
                 charge=charges[key]["stripe_charge_id"],
                 amount=step["amount_cents"],
                 metadata={"clawback_seed_key": key},
                 idempotency_key=step["idempotency_key"],
             )
+            status = _get(refund, "status")
+            if status == "pending":
+                refund = client.Refund.retrieve(_get(refund, "id"))
+                status = _get(refund, "status")
+            if status != "succeeded":
+                raise RuntimeError(f"{key}: prior refund status {status!r}, expected 'succeeded'")
     return {"charges": charges, "customers": customers}
 
 
@@ -341,6 +350,14 @@ NEXT_STEPS = (
 )
 
 
+def check_target(expected_by_order):
+    from app.db import get_client, get_db
+    from data.seed.load import check_charge_ids
+
+    with get_client("app") as mongo:
+        check_charge_ids(get_db(mongo), expected_by_order)
+
+
 def main(argv=None, client=None):
     ap = argparse.ArgumentParser(prog="python -m app.stripe_charges", description=__doc__.split("\n")[0])
     ap.add_argument("--charges", default="data/seed/charges.json")
@@ -364,7 +381,8 @@ def main(argv=None, client=None):
         overrides = _load(args.cards) if args.cards else {}
         plan = plan_charges(_load(args.charges), _load(args.customers), overrides)
         if args.apply_seed:  # fail before any Stripe call if we could not rewrite the files
-            _read_canonical(args.charges), _read_canonical(args.customers)
+            charges = _read_canonical(args.charges)
+            _read_canonical(args.customers)
     except (PlanError, SeedError, OSError, ValueError, KeyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -386,6 +404,15 @@ def main(argv=None, client=None):
         print(str(e), file=sys.stderr)
         return 2
 
+    if args.apply_seed:
+        try:
+            check_target({c["order_id"]: None if c["_id"].startswith(PLACEHOLDER_PREFIX) else c["_id"]
+                          for c in charges})
+        except Exception as exc:
+            print(f"error: cannot apply seed to target database ({type(exc).__name__}). "
+                  "Check MONGODB_URI_APP and use a fresh MONGODB_DB for changed charge IDs.", file=sys.stderr)
+            return 1
+
     for w in warns:
         print(w)
     try:
@@ -405,6 +432,11 @@ def main(argv=None, client=None):
     if not args.apply_seed:
         print(NEXT_STEPS)
         return 0
+    try:
+        check_target({c["order_id"]: ids["charges"][charge_key(c)]["stripe_charge_id"] for c in charges})
+    except Exception as exc:
+        print(f"error: target database check failed ({type(exc).__name__}); seed files unchanged.", file=sys.stderr)
+        return 1
     try:
         changes = apply_seed(ids, args.charges, args.customers, force=args.force)
     except SeedError as e:

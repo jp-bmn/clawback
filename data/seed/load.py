@@ -98,7 +98,22 @@ def build(merchant, policy, customers, charges, threads, domain_fixtures):
     }
 
 
+class ChargeIdentityConflict(ValueError):
+    pass
+
+
+def check_charge_ids(db, expected_by_order):
+    for charge in db.charges.find({"order_id": {"$in": list(expected_by_order)}}, {"order_id": 1}):
+        order = charge["order_id"]
+        if charge["_id"] != expected_by_order[order]:
+            raise ChargeIdentityConflict(
+                f"{order} already exists with a different charge ID. "
+                "Use a fresh workshop database to preserve the existing ledger."
+            )
+
+
 def write(db, docs):
+    check_charge_ids(db, {c["order_id"]: c["_id"] for c in docs["charges"]})
     for coll in ("merchants", "policies", "customers", "domain_fixtures", "demo_threads"):
         for d in docs[coll]:
             db[coll].replace_one({"_id": d["_id"]}, d, upsert=True)
@@ -141,7 +156,11 @@ def main():
     from pymongo import MongoClient
 
     db = MongoClient(uri, serverSelectionTimeoutMS=10_000)[db_name]
-    write(db, docs)
+    try:
+        write(db, docs)
+    except ChargeIdentityConflict as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     print(f"Seeded database {db_name!r}: " + ", ".join(f"{k}={len(v)}" for k, v in docs.items()))
     return 0
 
