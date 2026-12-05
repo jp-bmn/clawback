@@ -99,3 +99,20 @@ def test_judge_app_works_with_the_real_read_only_user(env):
     with pytest.raises(Exception):
         judge_client[env.db.name].cases.update_one({"_id": case["_id"]}, {"$set": {"x": 1}})
 
+
+
+def test_admin_results_report_observed_counts_statuses_and_timing(env):
+    env.stripe.script = ["pending"]
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    assert api.get("/admin/results").json()["decision_time"] is None  # nothing observed, nothing invented
+    run(env, claim("1042"))                                  # refunded, Stripe says pending
+    run(env, claim("1042", thread_id="again"))               # replayed
+    run(env, claim("1043", new_destination_requested=True))  # held
+    out = api.get("/admin/results").json()
+    assert out["cases"] == 3
+    assert out["by_outcome"] == {"refunded": 1, "replayed": 1, "held": 1}
+    assert out["by_outcome_reason"]["held/redirect_blocked"] == 1
+    assert out["entitlement_status"] == {"pending": 1} and out["refund_ids_recorded"] == 1
+    t = out["decision_time"]
+    assert t["n"] == 3 and t["under_10s"] == 3 and 0 <= t["median_ms"] <= t["max_ms"]
+    assert api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1045"}).json()["decision_ms"] >= 0

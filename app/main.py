@@ -151,9 +151,9 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         t0 = time.perf_counter()
         res = intake.extract(body.thread_id, body.raw_text, deps.llm)
         proposal = {"remedy": res.claim.remedy, "extraction_ok": res.extraction_ok, "error": res.error}
-        case = pipeline.process_claim(deps.client, deps.db, res.claim, proposal, deps.stripe_client)
+        case = pipeline.process_claim(deps.client, deps.db, res.claim, proposal, deps.stripe_client, t0)
         out = _case_view(deps.db, case)
-        out["decision_ms"] = round((time.perf_counter() - t0) * 1000)
+        out["decision_ms"] = case["decision_ms"]
         return out
 
     @api.post("/portal/requests")
@@ -165,8 +165,8 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         claim = Claim(request_id=uuid.uuid4().hex, thread_id=f"portal-{uuid.uuid4().hex[:8]}",
                       channel="portal", customer_id=body.customer_id, order_ref=body.order_id,
                       remedy=body.remedy, quote=body.message[:300])
-        case = pipeline.process_claim(deps.client, deps.db, claim, None, deps.stripe_client)
-        return {"receipt": _portal_view(deps.db, case), "decision_ms": round((time.perf_counter() - t0) * 1000)}
+        case = pipeline.process_claim(deps.client, deps.db, claim, None, deps.stripe_client, t0)
+        return {"receipt": _portal_view(deps.db, case), "decision_ms": case["decision_ms"]}
 
     @api.get("/portal/customers")
     def portal_customers():
@@ -198,6 +198,11 @@ def create_app(deps: Deps | None = None) -> FastAPI:
     def budget_today():
         ensure_budget_day(deps.db, merchant_day())
         return _budget(deps.db)
+
+    @api.get("/admin/results")
+    def admin_results():
+        """Observed case counts, stored Stripe statuses and decision times (release gate)."""
+        return pipeline.results(deps.db)
 
     @api.post("/cases/{case_id}/reconcile")
     def reconcile_case(case_id: str):
