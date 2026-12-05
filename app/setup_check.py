@@ -24,7 +24,8 @@ PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 SCRATCH = "_setup_check"
 MARK = "__setup_check__"
 FLEX = "Flex clusters do not support change streams; use a free (M0) or dedicated cluster"
-ENV_VARS = ["GEMINI_API_KEY", "LLM_API_KEY", "MONGODB_URI_APP", "MONGODB_URI_JUDGE", "STRIPE_SECRET_KEY"]
+ENV_VARS = ["GEMINI_API_KEY", "LLM_API_KEY", "MONGODB_URI_APP", "MONGODB_URI_JUDGE", "STRIPE_SECRET_KEY",
+            "ADMIN_TOKEN"]  # ADMIN_TOKEN unset leaves port 8000 unauthenticated: keep it private
 # One float-amount document per validated collection; otherwise valid, so only the float can reject it.
 FLOAT_DOCS = {
     "entitlements": {"_id": MARK, "charge_id": "ch_x", "case_id": "c", "amount_cents": 45.5,
