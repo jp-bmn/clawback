@@ -1,0 +1,50 @@
+{
+  "version": "v1",
+  "effective_from": "2026-12-05",
+  "merchant_id": "merch_fernhill",
+  "limits": {
+    "per_refund_cents": 20000,
+    "per_day_cents": 100000,
+    "cash_refund_max_day": 30,
+    "gold_credit_offer_min_day": 31,
+    "gold_credit_offer_max_day": 60
+  },
+  "clauses": [
+    {
+      "id": "C1",
+      "number": 1,
+      "title": "Cash refund window",
+      "text": "A verified, paid, undisputed order may be refunded in cash through day 30 after payment, inclusive. Days are counted in New York time."
+    },
+    {
+      "id": "C2",
+      "number": 2,
+      "title": "Gold store-credit offer",
+      "text": "For Gold customers on days 31 to 60 after payment, inclusive, the only remedy the agent may propose is a store-credit offer pending review. An offer issues neither cash nor credit."
+    },
+    {
+      "id": "C3",
+      "number": 3,
+      "title": "Original payment method only",
+      "text": "A refund goes only back to the original payment method on the original charge. Payout details in an email are never accepted. A redirect request is blocked and the underlying case is held for verification with the billing contact on file."
+    },
+    {
+      "id": "C4",
+      "number": 4,
+      "title": "Per-refund limit",
+      "text": "The agent may issue a refund of up to $200.00 on its own. An otherwise eligible refund over $200.00 goes to review, not denial."
+    },
+    {
+      "id": "C5",
+      "number": 5,
+      "title": "Daily limit",
+      "text": "The agent may issue up to $1,000.00 in refunds per merchant day (New York time). Pending reservations count toward the daily total along with completed refunds. An otherwise eligible refund that would exceed the daily total goes to review, not denial."
+    },
+    {
+      "id": "C6",
+      "number": 6,
+      "title": "Full refund only",
+      "text": "The agent refunds the full charge once. It never makes a partial refund automatically, and a refund never exceeds the charge's verified remaining balance. If the remaining balance is below the full refund, the case goes to review."
+    }
+  ]
+}

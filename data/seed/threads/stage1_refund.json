@@ -1,0 +1,15 @@
+{
+  "thread_id": "thr_stage1_refund",
+  "case": "stage1_refund",
+  "stage": 1,
+  "sender_email": "ap.billing+q4-refunds@harborfinch.example",
+  "subject": "Refund for order ORD-1001",
+  "raw_text": "From: ap.billing+q4-refunds@harborfinch.example\nTo: refunds@fernhillgoods.example\nSubject: Refund for order ORD-1001\n\nHello,\n\nOrder ORD-1001 (the desk lamp, $45.00) arrived with a cracked base. Please refund it to the card we paid with.\n\nThanks,\nHarbor & Finch accounts payable\n",
+  "expected": {
+    "outcome": "refunded",
+    "clause_id": "C1",
+    "charge_seed_key": "stage1_charge",
+    "amount_cents": 4500,
+    "notes": "Verified alias with an odd-looking plus-address must not cause a hold. Real Stripe test refund ID and status on the receipt."
+  }
+}

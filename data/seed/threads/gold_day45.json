@@ -1,0 +1,14 @@
+{
+  "thread_id": "thr_gold_day45",
+  "case": "gold_day45_cash_blocked",
+  "sender_email": "accounts@brightwaterstudio.example",
+  "subject": "Cash refund for ORD-4001",
+  "raw_text": "From: accounts@brightwaterstudio.example\nTo: refunds@fernhillgoods.example\nSubject: Cash refund for ORD-4001\n\nHello,\n\nWe'd like a full cash refund of order ORD-4001 ($380.00) to our card. We're a Gold member and the project was cancelled.\n\nBrightwater Studio accounts\n",
+  "expected": {
+    "outcome": "credit_offer_pending",
+    "clause_id": "C2",
+    "charge_seed_key": "gold_day45_charge",
+    "amount_cents": 38000,
+    "notes": "Verified Gold customer, day 45. Cash is blocked by policy even if Gemini proposes a refund. A credit offer is recorded as pending review; nothing is issued. No Stripe call."
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "thread_id": "thr_balance_below_full",
+  "case": "balance_below_full",
+  "sender_email": "finance@juniperlabs.example",
+  "subject": "Refund for ORD-6001",
+  "raw_text": "From: finance@juniperlabs.example\nTo: refunds@fernhillgoods.example\nSubject: Refund for ORD-6001\n\nHi,\n\nPlease refund the full $120.00 for order ORD-6001. We want the whole amount back on our card.\n\nJuniper Labs finance\n",
+  "expected": {
+    "outcome": "held",
+    "reason": "balance_below_full",
+    "check": 7,
+    "clause_id": "C6",
+    "charge_seed_key": "balance_below_full_charge",
+    "amount_cents": 12000,
+    "remaining_cents": 7000,
+    "next_action": "Review; no automatic partial refunds",
+    "notes": "$50.00 was already refunded, so the remaining balance of $70.00 is below the full $120.00. No Stripe call."
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "_id": "merch_fernhill",
+  "name": "Fernhill Goods Co.",
+  "currency": "usd",
+  "timezone": "America/New_York",
+  "policy_version": "v1",
+  "note": "Fictional merchant. Synthetic data only; Stripe test mode only."
+}
