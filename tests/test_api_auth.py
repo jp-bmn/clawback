@@ -8,6 +8,7 @@ from pipeline_fixtures import claim, env, run  # noqa: F401
 TOKEN = "s3cret-admin-token"
 BODIES = {
     "post /threads": ("post", "/threads", {"thread_id": "t", "raw_text": "refund 1042"}),
+    "get /admin/results": ("get", "/admin/results", None),
     "get /admin/queue": ("get", "/admin/queue", None),
     "get /admin/receipts": ("get", "/admin/receipts/{cid}", None),
     "get /budget/today": ("get", "/budget/today", None),
