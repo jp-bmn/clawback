@@ -100,6 +100,8 @@ def ensure_schema(db: Database) -> None:
         if validator:
             db.command("collMod", name, validator=validator, **opts)
 
+    db.charges.create_index([("order_id", ASCENDING)], unique=True,
+                            partialFilterExpression={"order_id": {"$type": "string"}}, name="order_id_unique")
     db.entitlements.create_index([("charge_id", ASCENDING)], unique=True, name="charge_id_unique")
     db.events.create_index([("case_id", ASCENDING)], name="events_case_id")
     db.events.create_index([("entitlement_id", ASCENDING)], name="events_entitlement_id")

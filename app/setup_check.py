@@ -122,15 +122,20 @@ def judge_is_read_only(judge_client, db, wait_s=10.0):
     def refused(fn):
         try:
             fn()
-        except OperationFailure:
+        except OperationFailure as exc:
+            if exc.code != 13:  # only Unauthorized proves the role refused access
+                raise
             return True
         return False
 
     def problems():
         found = [f"cannot read {c}" for c in JUDGE_READ_COLLECTIONS if refused(lambda c=c: jdb[c].find_one())]
-        if not refused(lambda: jdb.cases.insert_one({"_id": MARK})):
-            db.cases.delete_one({"_id": MARK})  # never leave data behind
-            found.append("can insert into cases")
+        probe_id = f"{MARK}{uuid.uuid4().hex}"
+        with judge_client.start_session() as session:
+            session.start_transaction()
+            if not refused(lambda: jdb.cases.insert_one({"_id": probe_id}, session=session)):
+                found.append("can insert into cases")
+            # Closing the session aborts the probe, even when the judge can write.
         found += [f"can read {c}" for c in ("entitlements", "customers") if not refused(lambda c=c: jdb[c].find_one())]
         return found
 
@@ -172,8 +177,9 @@ def stripe_test_refund(stripe_client, key, charge, amount_cents):
         stripe_client = _default_stripe()
     refund = stripe_client.Refund.create(charge=charge, amount=amount_cents, idempotency_key=f"setupcheck:{charge}")
     raw = _field(refund, "status")
-    status = raw if raw in KNOWN else "unknown"
-    return PASS, f"refund {_field(refund, 'id')} status={status}" + ("" if status == raw else f" (Stripe said {raw!r})")
+    status = raw if raw in (*KNOWN, "canceled", "requires_action") else "unknown"
+    result = PASS if status == "succeeded" else FAIL
+    return result, f"refund {_field(refund, 'id')} status={status}" + ("" if status == raw else f" (Stripe said {raw!r})")
 
 
 def env_presence(name, env):

@@ -131,3 +131,43 @@ def test_judge_user_cannot_read_the_billing_contact_anywhere_it_can_read(env):
                                for d in judge[c].find()])
     assert seen and not any("cfo@acme-supply.com" in s or "fp_acme" in s for s in seen)
     assert case["_id"] in " ".join(seen)
+
+
+def test_admin_results_report_observed_counts_statuses_and_timing(env):
+    env.stripe.script = ["pending"]
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    assert api.get("/admin/results").json()["decision_time"] is None  # nothing observed, nothing invented
+    run(env, claim("1042"))                                  # refunded, Stripe says pending
+    run(env, claim("1042", thread_id="again"))               # replayed
+    run(env, claim("1043", new_destination_requested=True))  # held
+    out = api.get("/admin/results").json()
+    assert out["cases"] == 3
+    assert out["by_outcome"] == {"refunded": 1, "replayed": 1, "held": 1}
+    assert out["by_outcome_reason"]["held/redirect_blocked"] == 1
+    assert out["entitlement_status"] == {"pending": 1} and out["refund_ids_recorded"] == 1
+    t = out["decision_time"]
+    assert t["n"] == 3 and t["under_10s"] == 3 and 0 <= t["median_ms"] <= t["max_ms"]
+    assert api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1045"}).json()["decision_ms"] >= 0
+
+
+@pytest.mark.parametrize(("samples", "middle", "p95"), [
+    ([100, 900], 500, 900),
+    (list(range(1, 21)), 10.5, 19),
+])
+def test_results_use_sample_median_and_nearest_rank_p95(env, samples, middle, p95):
+    env.db.cases.insert_many([{"decision_ms": ms} for ms in samples])
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    timing = api.get("/admin/results").json()["decision_time"]
+    assert (timing["median_ms"], timing["p95_ms"]) == (middle, p95)
+
+
+def test_sanitize_legacy_cases_preserves_the_ledger_and_can_be_repeated(env):
+    from app.sanitize_cases import sanitize_cases
+
+    case = run(env, claim("1042"))
+    env.db.cases.update_one({"_id": case["_id"]}, {"$set": {
+        "facts.customer.billing_contact": "sensitive", "facts.charge.requester_email": "sensitive"}})
+    assert sanitize_cases(env.db) == 1
+    assert sanitize_cases(env.db) == 0
+    assert env.db.cases.find_one({"_id": case["_id"]}) == case
+    assert env.db.customers.find_one({"_id": "cus_acme"})["billing_contact"]
