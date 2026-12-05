@@ -25,12 +25,21 @@ class _MissingKey(Exception):
     pass
 
 
+class _NotTestKey(Exception):
+    pass
+
+
+TEST_KEY_PREFIXES = ("sk_test_", "rk_test_")
+
+
 def _default_stripe():
     import stripe
 
     key = os.environ.get("STRIPE_SECRET_KEY")
     if not key:
         raise _MissingKey("STRIPE_SECRET_KEY is not set")
+    if not key.startswith(TEST_KEY_PREFIXES):  # test mode only: never send a live key anywhere
+        raise _NotTestKey("STRIPE_SECRET_KEY is not a test-mode key")
     stripe.api_key = key
     return stripe
 

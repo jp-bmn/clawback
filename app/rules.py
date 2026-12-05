@@ -120,7 +120,7 @@ def decide(
         claim.amount_cents is not None and claim.amount_cents != charge_amount
     ):
         reason = "balance_below_full" if remaining < charge_amount else "partial_not_automatic"
-        return held(reason, "C6", "Review; no automatic partial refunds")
+        return held(reason, "C5", "Review; no automatic partial refunds")
 
     # 8. Per-refund limit.
     if charge_amount > lim["per_refund_cents"] and "limit" not in overrides:

@@ -1,0 +1,184 @@
+"""Pipeline: the fixed path from Claim to receipt. Owner: Jason.
+
+interpret (intake/memory, Joel) -> facts -> rules (checks 1-8) -> ledger (check 9) -> execute.
+Only this path reaches Stripe, and only after `rules.decide` says the case is cleared and
+`ledger.reserve` has committed. Gemini and Cognee never see credentials.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+from datetime import datetime, timezone
+
+from app import ledger, memory
+from app.db import ensure_budget_day, merchant_day
+from app.execute import execute
+from app.facts import load_facts
+from app.models import Claim, Decision
+from app.policy import DEFAULT_POLICY
+from app.reconcile import attempt
+from app.rules import decide
+
+# Hold reasons a reviewer may approve, and which single rule each approval waives.
+# Charge, replay, window and balance checks (4-7) and the daily cap are never waived.
+APPROVABLE = {
+    "ambiguous_request": {"order"},
+    "charge_unverified": {"order"},
+    "redirect_blocked": {"destination"},
+    "unverified_requester": {"identity"},
+    "suspected_impersonation": {"identity"},
+    "over_per_refund_limit": {"limit"},
+    "daily_budget": set(),
+}
+
+
+class ReviewError(Exception):
+    """The reviewer action is not allowed (maps to HTTP 409)."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def load_policy(db) -> dict:
+    return db.policies.find_one(sort=[("effective_from", -1)], projection={"_id": 0}) or DEFAULT_POLICY
+
+
+def _held(policy: dict, reason: str, clause: str | None, amount: int, next_action: str) -> Decision:
+    return Decision(outcome="held", reason=reason, clause_id=clause, policy_version=policy["version"],
+                    amount_cents=amount, entitlement_id=None, next_action=next_action)
+
+
+def suggest_for_vague_order(db, claim: Claim) -> Claim:
+    """Ask Cognee which order a vague email request means. Suggestion only: rules check 4
+    still confirms it against the records. Only offers the sender's own verified account's orders."""
+    if claim.channel != "email" or claim.suggested_order_id or not claim.sender_email:
+        return claim
+    if re.search(r"\d", claim.order_ref or "") or not claim.order_ref:
+        return claim
+    cust = db.customers.find_one({"verified_requesters": claim.sender_email.lower()})
+    if not cust:
+        return claim
+    order_ids = [c["order_id"] for c in db.charges.find({"customer_id": cust["_id"]}) if c.get("order_id")]
+    order_id, source = asyncio.run(memory.suggest_order(claim.sender_email, claim.order_ref, order_ids))
+    if order_id:
+        return claim.model_copy(update={"suggested_order_id": order_id, "suggestion_source": source})
+    return claim
+
+
+def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client):
+    """Check 9 and the Stripe call. Returns the final Decision; mutates nothing else."""
+    amount = decision.amount_cents
+    charge = facts["charge"]
+    day = merchant_day()
+    ensure_budget_day(db, day, policy["limits"]["per_day_cents"])
+    result = ledger.reserve(client, db, case_id, decision.entitlement_id, charge["_id"], amount, day)
+    if result == "reserved":
+        ent = db.entitlements.find_one({"_id": decision.entitlement_id})
+        execute(db, ent, stripe_client)
+        return decision
+    if result == "replayed":
+        ent = db.entitlements.find_one({"charge_id": charge["_id"]}) or {}
+        return decision.model_copy(update={
+            "outcome": "replayed", "reason": "replayed", "clause_id": None,
+            "entitlement_id": ent.get("_id", decision.entitlement_id), "next_action": None})
+    if result == "daily_budget":
+        return _held(policy, "daily_budget", "C4", amount,
+                     "Review, or wait for tomorrow's budget")
+    return _held(policy, "balance_below_full", "C5", amount, "Review; no automatic partial refunds")
+
+
+def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset()):
+    facts = load_facts(db, claim)
+    decision = decide(claim, facts, policy, overrides)
+    ledger.event(db, case_id, decision.entitlement_id, "decided",
+                 {"outcome": decision.outcome, "reason": decision.reason, "stage": "rules"})
+    if decision.outcome == "refunded":
+        final = _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client)
+        if final is not decision:
+            ledger.event(db, case_id, final.entitlement_id, "decided",
+                         {"outcome": final.outcome, "reason": final.reason, "stage": "ledger"})
+        decision = final
+    return facts, decision
+
+
+def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe_client=None) -> dict:
+    """Run one claim end to end and return the stored case."""
+    policy = load_policy(db)
+    claim = suggest_for_vague_order(db, claim)
+    case_id = uuid.uuid4().hex
+    db.cases.insert_one({"_id": case_id, "request_id": claim.request_id, "thread_id": claim.thread_id,
+                         "claim": claim.model_dump(), "proposal": proposal or {"remedy": claim.remedy},
+                         "created_at": _now()})
+    ledger.event(db, case_id, None, "proposed", {"remedy": claim.remedy, "quote": claim.quote,
+                                                  "channel": claim.channel})
+    facts, decision = _run(client, db, case_id, claim, policy, stripe_client)
+    db.cases.update_one({"_id": case_id}, {"$set": {"facts": facts, "decision": decision.model_dump()}})
+    return db.cases.find_one({"_id": case_id})
+
+
+def review_case(client, db, case_id: str, action: str, reviewer: str, reason: str,
+                order_id: str | None = None, stripe_client=None) -> dict:
+    """Record a human review. Approval re-runs the rules with only the waiver the hold allows,
+    so a reviewer can never redirect a refund, exceed the balance, pay twice or bust the daily cap."""
+    case = db.cases.find_one({"_id": case_id})
+    if not case:
+        raise KeyError(case_id)
+    if action not in ("approve", "deny"):
+        raise ReviewError("action must be approve or deny")
+    decision = case.get("decision") or {}
+    if action == "deny" and decision.get("outcome") in ("refunded", "replayed"):
+        raise ReviewError("a refunded case cannot be denied; the refund is already submitted")
+    ledger.event(db, case_id, decision.get("entitlement_id"), "reviewed",
+                 {"action": action, "reviewer": reviewer, "reason": reason, "order_id": order_id})
+    if action == "deny":
+        db.cases.update_one({"_id": case_id}, {"$set": {"review": {
+            "action": "deny", "reviewer": reviewer, "reason": reason, "at": _now()}}})
+        return db.cases.find_one({"_id": case_id})
+
+    if decision.get("outcome") != "held" or decision.get("reason") not in APPROVABLE:
+        raise ReviewError(f"a {decision.get('outcome')}/{decision.get('reason')} case cannot be approved for cash")
+    overrides = set(APPROVABLE[decision["reason"]])
+    claim = Claim(**case["claim"])
+    # The reviewer resolves the hold, not the remedy: a "credit" request stays a credit request and
+    # can never become cash here. Only an unclear remedy is read as the refund being approved.
+    update = {"remedy": "refund"} if claim.remedy == "unclear" else {}
+    if "order" in overrides:
+        if not order_id:
+            raise ReviewError("order_id is required to resolve this hold")
+        update.update(order_ref=order_id, suggested_order_id=None)
+    claim = claim.model_copy(update=update)
+
+    policy = load_policy(db)
+    facts, new = _run(client, db, case_id, claim, policy, stripe_client, frozenset(overrides))
+    db.cases.update_one({"_id": case_id}, {"$set": {
+        "claim": claim.model_dump(), "facts": facts, "decision": new.model_dump(),
+        "review": {"action": "approve", "reviewer": reviewer, "reason": reason, "at": _now()}}})
+    if order_id and claim.sender_email and claim.order_ref:
+        note = (f"Reviewer note on case {case_id}: when {claim.sender_email} says "
+                f"'{case['claim'].get('order_ref')}', they mean order {order_id}.")
+        asyncio.run(memory.remember_note(note))
+    return db.cases.find_one({"_id": case_id})
+
+
+def reconcile_case(db, case_id: str, stripe_client=None) -> dict:
+    """Manual retry with the same idempotency key (the reconciler's fallback)."""
+    ent = db.entitlements.find_one({"case_id": case_id})
+    if not ent:
+        raise ReviewError("case has no entitlement to reconcile")
+    if ent["status"] not in ("unknown", "pending"):
+        raise ReviewError(f"entitlement is {ent['status']}; nothing to reconcile")
+    attempt(db, ent, stripe_client)
+    return db.cases.find_one({"_id": case_id})
+
+
+def record_feedback(db, case_id: str, reviewer: str, text: str) -> dict:
+    """Feedback goes to the event log and to Cognee. It changes no rule or setting."""
+    case = db.cases.find_one({"_id": case_id})
+    if not case:
+        raise KeyError(case_id)
+    sent = asyncio.run(memory.remember_note(f"Reviewer feedback on case {case_id}: {text}"))
+    ledger.event(db, case_id, (case.get("decision") or {}).get("entitlement_id"), "feedback",
+                 {"reviewer": reviewer, "text": text, "sent_to_cognee": sent})
+    return case
