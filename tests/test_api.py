@@ -116,3 +116,14 @@ def test_admin_results_report_observed_counts_statuses_and_timing(env):
     t = out["decision_time"]
     assert t["n"] == 3 and t["under_10s"] == 3 and 0 <= t["median_ms"] <= t["max_ms"]
     assert api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1045"}).json()["decision_ms"] >= 0
+
+
+@pytest.mark.parametrize(("samples", "middle", "p95"), [
+    ([100, 900], 500, 900),
+    (list(range(1, 21)), 10.5, 19),
+])
+def test_results_use_sample_median_and_nearest_rank_p95(env, samples, middle, p95):
+    env.db.cases.insert_many([{"decision_ms": ms} for ms in samples])
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    timing = api.get("/admin/results").json()["decision_time"]
+    assert (timing["median_ms"], timing["p95_ms"]) == (middle, p95)

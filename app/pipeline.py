@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
+from statistics import median
 
 from app import ledger, memory
 from app.db import ensure_budget_day, merchant_day
@@ -227,8 +228,8 @@ def results(db) -> dict:
     ms = sorted(c["decision_ms"] for c in cases if isinstance(c.get("decision_ms"), int))
     timing = None
     if ms:
-        pick = lambda q: ms[min(len(ms) - 1, int(q * len(ms)))]  # noqa: E731
-        timing = {"n": len(ms), "median_ms": pick(0.5), "p95_ms": pick(0.95), "max_ms": ms[-1],
+        p95_rank = (95 * len(ms) + 99) // 100  # nearest rank, one-based
+        timing = {"n": len(ms), "median_ms": median(ms), "p95_ms": ms[p95_rank - 1], "max_ms": ms[-1],
                   "mean_ms": round(sum(ms) / len(ms)), "under_10s": sum(1 for m in ms if m < 10_000)}
     return {"cases": len(cases), "by_outcome": by_outcome, "by_outcome_reason": by_reason,
             "by_channel": by_channel, "entitlement_status": statuses,
