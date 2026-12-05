@@ -66,6 +66,20 @@ def test_balance_below_full_leaves_budget_untouched(db):
     assert db.charges.find_one({"_id": "ch_1"})["refunded_cents"] == 1000
 
 
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"$set": {"disputed": True}}, "disputed"),
+    ({"$unset": {"disputed": ""}}, "charge_unverified"),
+    ({"$set": {"amount_cents": 5_000}}, "charge_unverified"),
+])
+def test_reservation_rechecks_charge_after_authorization(db, changes, reason):
+    seed_charge(db, "ch_1")
+    db.charges.update_one({"_id": "ch_1"}, changes)
+    assert claim(db, 1) == reason
+    assert budget(db) == 0
+    assert db.entitlements.count_documents({}) == db.events.count_documents({}) == 0
+    assert db.charges.find_one({"_id": "ch_1"})["refunded_cents"] == 0
+
+
 def test_unknown_charge_is_balance_below_full(db):
     assert claim(db, 1) == "balance_below_full"
     assert budget(db) == 0

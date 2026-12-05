@@ -14,7 +14,7 @@ DAY = "2026-12-05"
 
 def seed_charge(db, charge_id, amount=4500, refunded=0):
     db.charges.insert_one({"_id": charge_id, "customer_id": "cus_1", "amount_cents": amount,
-                           "refunded_cents": refunded})
+                           "refunded_cents": refunded, "disputed": False})
 
 
 def user_client(db_name, user, password):

@@ -8,6 +8,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.db import ensure_budget_day
+from app.models import recorded_cents
 
 
 class _Abort(Exception):
@@ -30,7 +31,8 @@ def reserve(client, db, case_id, ent_id, charge_id, amount_cents, day) -> str:
     """Reserve entitlement + daily budget + charge balance atomically.
 
     Returns "reserved", "replayed" (entitlement id or charge already holds an entitlement),
-    "daily_budget" or "balance_below_full". Anything but "reserved" leaves no trace.
+    "daily_budget", "disputed", "charge_unverified" or "balance_below_full".
+    A rejected transaction leaves the entitlement, budget and balance unchanged.
 
     The entitlement is inserted first so a repeat on the same charge reports "replayed"
     (the charge's refunded_cents is already full then and would otherwise read as
@@ -53,13 +55,23 @@ def reserve(client, db, case_id, ent_id, charge_id, amount_cents, day) -> str:
         )
         if got is None:
             raise _Abort("daily_budget")
-        res = db.charges.update_one(
-            {"_id": charge_id,
-             "$expr": {"$lte": [{"$add": ["$refunded_cents", amount_cents]}, "$amount_cents"]}},
-            {"$inc": {"refunded_cents": amount_cents}},
-            session=session,
+        # Recheck the authorized full charge against its current state inside the transaction.
+        result = db.charges.update_one(
+            {"_id": charge_id, "disputed": False,
+             "amount_cents": {"$eq": amount_cents, "$type": ["int", "long"]},
+             "refunded_cents": {"$eq": 0, "$type": ["int", "long"]}},
+            {"$inc": {"refunded_cents": amount_cents}}, session=session,
         )
-        if res.matched_count == 0:
+        if result.matched_count == 0:
+            charge = db.charges.find_one({"_id": charge_id}, session=session)
+            if charge and charge.get("disputed") is True:
+                raise _Abort("disputed")
+            if charge and (
+                charge.get("disputed") is not False
+                or recorded_cents(charge.get("amount_cents")) != amount_cents
+                or recorded_cents(charge.get("refunded_cents")) is None
+            ):
+                raise _Abort("charge_unverified")
             raise _Abort("balance_below_full")
         event(db, case_id, ent_id, "reserved", {"amount_cents": amount_cents, "day": day, "budget": got}, session)
 

@@ -124,6 +124,8 @@ def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, st
         return decision.model_copy(update={
             "outcome": "replayed", "reason": "replayed", "clause_id": None,
             "entitlement_id": ent.get("_id", decision.entitlement_id), "next_action": None})
+    if result in ("disputed", "charge_unverified"):
+        return _held(policy, result, None, amount, "Check the charge in Stripe")
     if result == "daily_budget":
         return _held(policy, "daily_budget", "C4", amount,
                      "Review, or wait for tomorrow's budget")
