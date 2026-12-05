@@ -17,7 +17,7 @@ const api = ADMIN
       receipt: (id) => call("GET", `/receipts/${enc(id)}`),
     };
 
-const state = { rows: [], current: null, compare: new Set(), comparing: false };
+const state = { rows: [], current: null, compare: new Set(), comparing: false, detailVersion: 0 };
 
 // ---------------------------------------------------------------- budget
 
@@ -83,6 +83,8 @@ async function refreshQueue() {
 
 async function select(caseId) {
   state.current = caseId;
+  state.comparing = false;
+  $("#detail").replaceChildren(h("div", { class: "mute" }, "Loading receipt…"));
   paintQueue();
   await paintDetail(true);
 }
@@ -90,14 +92,19 @@ async function select(caseId) {
 async function paintDetail(rebuildActions) {
   const panel = $("#detail");
   if (state.comparing) return paintCompare();
+  const version = ++state.detailVersion;
   if (!state.current) {
     panel.replaceChildren(h("div", { class: "empty" }, "Select a case to see its receipt."));
     return;
   }
+  const caseId = state.current;
   let receipt;
-  try { receipt = await api.receipt(state.current); }
-  catch (e) { panel.replaceChildren(h("div", { class: "msg err" }, `Could not load receipt: ${e.message}`)); return; }
-  if (state.comparing) return;
+  try { receipt = await api.receipt(caseId); }
+  catch (e) {
+    if (version === state.detailVersion) panel.replaceChildren(h("div", { class: "msg err" }, `Could not load receipt: ${e.message}`));
+    return;
+  }
+  if (version !== state.detailVersion || receipt.case_id !== caseId) return;
   let body = $("#receipt-body");
   if (!body || rebuildActions) {
     panel.replaceChildren(h("div", { class: "card" }, h("div", { id: "receipt-body" }), h("div", { id: "replay-link" })),
@@ -106,7 +113,15 @@ async function paintDetail(rebuildActions) {
   }
   body.replaceChildren(renderReceipt(receipt));
   $("#replay-link").replaceChildren(...(receipt.outcome === "replayed" ? [replayLink(receipt)] : []));
-  if (ADMIN && rebuildActions) $("#actions").replaceChildren(...actions(receipt));
+  if (ADMIN) {
+    const controls = $("#actions");
+    const actionKey = JSON.stringify([caseId, receipt.outcome, receipt.reason, receipt.review_action,
+      receipt.stripe_status, receipt.original_case_id]);
+    if (controls.dataset.actionKey !== actionKey) {
+      controls.replaceChildren(...actions(receipt));
+      controls.dataset.actionKey = actionKey;
+    }
+  }
 }
 
 // ---------------------------------------------------------------- compare (Stage 2)
@@ -119,6 +134,10 @@ function updateToolbar() {
 
 function toggleCompare(id, on) {
   if (on) state.compare.add(id); else state.compare.delete(id);
+  if (state.comparing) {
+    state.comparing = false;
+    paintDetail(true);
+  }
   if (state.compare.size > 2) { // keep the two most recent picks
     const [first] = state.compare; state.compare.delete(first);
   }
@@ -140,43 +159,33 @@ function closeCompare() {
   paintDetail(true);
 }
 
-// Find the earlier refund that this replay points at: same charge, decided as "refunded".
-async function findOriginal(replay) {
-  const candidates = state.rows.filter((x) => x.case_id !== replay.case_id && x.outcome === "refunded").slice(0, 40);
-  const receipts = await Promise.all(candidates.map((x) => api.receipt(x.case_id).catch(() => null)));
-  const hit = receipts.find((r) => r && r.confirmed?.charge_id && r.confirmed.charge_id === replay.confirmed?.charge_id);
-  return hit ? hit.case_id : null;
-}
-
 function replayLink(replay) {
-  const msg = h("span", { class: "msg" });
-  const btn = h("button", { onclick: async () => {
-    btn.disabled = true; msg.textContent = "Looking for the original refund…"; msg.className = "msg";
-    try {
-      const id = await findOriginal(replay);
-      if (!id) { msg.className = "msg err"; msg.textContent = "The original refund is not in the current queue."; return; }
-      state.compare = new Set([id, replay.case_id]);
-      state.comparing = true;
-      updateToolbar(); paintQueue(); paintCompare();
-    } catch (e) { msg.className = "msg err"; msg.textContent = e.message; }
-    finally { btn.disabled = false; }
+  if (!replay.original_case_id) return h("div", { class: "mute" }, "Original case unavailable.");
+  return h("button", { onclick: () => {
+    state.compare = new Set([replay.original_case_id, replay.case_id]);
+    updateToolbar();
+    paintQueue();
+    startCompare();
   } }, "Compare with the original refund");
-  return h("div", { class: "row", style: "margin-top:12px" }, btn, msg);
 }
 
 async function paintCompare() {
+  const version = ++state.detailVersion;
   const ids = [...state.compare];
+  $("#detail").replaceChildren(h("div", { class: "mute" }, "Loading comparison…"));
   let receipts;
   try { receipts = await Promise.all(ids.map((id) => api.receipt(id))); }
   catch (e) {
+    if (version !== state.detailVersion) return;
     $("#detail").replaceChildren(h("div", { class: "msg err" }, `Could not load receipts: ${e.message}`),
       h("button", { class: "sec", onclick: closeCompare }, "Close"));
     return;
   }
+  if (version !== state.detailVersion) return;
   // Original refund on the left, the later request on the right.
   receipts.sort((a, b) => (a.outcome === "replayed") - (b.outcome === "replayed"));
   const [left, right] = receipts;
-  const isReplayPair = right.outcome === "replayed" && left.outcome !== "replayed";
+  const isReplayPair = right.outcome === "replayed" && right.original_case_id === left.case_id && left.outcome === "refunded";
   $("#detail").replaceChildren(
     h("div", { class: "compare-bar" }, h("strong", null, "Side by side"),
       h("button", { class: "sec", onclick: closeCompare }, "Close")),
@@ -192,11 +201,12 @@ function reviewerName() { return localStorage.getItem("clawback.reviewer") || ""
 
 function actions(r) {
   const out = [];
-  const needsReview = r.outcome === "held" || r.outcome === "credit_offer_pending";
-  const canReconcile = r.stripe_status === "unknown" && (r.outcome === "refunded" || r.outcome === "replayed");
+  const needsReview = r.review_action !== "deny" && (r.outcome === "held" || r.outcome === "credit_offer_pending");
+  const refundCaseId = r.outcome === "replayed" ? r.original_case_id : r.outcome === "refunded" ? r.case_id : null;
+  const canReconcile = refundCaseId && ["unknown", "pending"].includes(r.stripe_status);
 
   if (needsReview) out.push(reviewForm(r));
-  if (canReconcile) out.push(reconcileCard(r));
+  if (canReconcile) out.push(reconcileCard(refundCaseId, r.stripe_status));
   if (needsReview) out.push(feedbackForm(r));
   return out;
 }
@@ -235,12 +245,12 @@ function reviewForm(r) {
   return h("div", { class: "card" }, h("h2", null, "Review this case"), f);
 }
 
-function reconcileCard(r) {
+function reconcileCard(caseId, status) {
   const box = msgBox();
-  return h("div", { class: "card" }, h("h2", null, "Stripe result is unknown"),
-    h("div", { class: "mute" }, "Retries Stripe with the same idempotency key. It can recover the original refund; it cannot start a new one."),
+  return h("div", { class: "card" }, h("h2", null, status === "pending" ? "Stripe refund is pending" : "Stripe result is unknown"),
+    h("div", { class: "mute" }, status === "pending" ? "Check whether Stripe has finished processing this refund." : "Retry the original operation using its existing idempotency key."),
     h("div", { class: "row", style: "margin-top:8px" },
-      h("button", { onclick: () => runAction(box, () => call("POST", `/cases/${enc(r.case_id)}/reconcile`), "Reconcile requested.") }, "Reconcile")),
+      h("button", { onclick: () => runAction(box, () => call("POST", `/cases/${enc(caseId)}/reconcile`), "Refund status refreshed.") }, status === "pending" ? "Refresh Stripe status" : "Reconcile")),
     box);
 }
 
@@ -296,9 +306,11 @@ async function boot() {
   updateToolbar();
   await Promise.all([refreshQueue(), refreshBudget()]);
   paintDetail(true);
-  setInterval(async () => {
+  async function poll() {
     await Promise.all([refreshQueue(), refreshBudget()]);
-    if (state.current && !state.comparing) paintDetail(false);
-  }, POLL_MS);
+    if (state.current && !state.comparing) await paintDetail(false);
+    setTimeout(poll, POLL_MS);
+  }
+  setTimeout(poll, POLL_MS);
 }
 boot();

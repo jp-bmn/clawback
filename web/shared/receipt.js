@@ -135,14 +135,14 @@ export function deltaStrip(original, replay) {
   const sameRefund = idA && idB ? idA === idB : null;
   const resA = count(original, ["reserved"]), resB = count(replay, ["reserved"]);
   const stripeA = count(original, STRIPE_EVENTS), stripeB = count(replay, STRIPE_EVENTS);
-  const proven = replay.outcome === "replayed" && sameCharge && sameRefund !== false && resB === 0 && stripeB === 0 && resA >= 1;
+  const proven = original.outcome === "refunded" && replay.original_case_id === original.case_id && replay.outcome === "replayed" && sameCharge && sameRefund === true && resB === 0 && stripeB === 0 && resA >= 1;
 
   const row = (label, a, b, same) => h("tr", null,
     h("td", null, label), h("td", null, a), h("td", null, b),
     h("td", { class: same === true ? "same" : same === false ? "diff" : "mute" }, same === true ? "same" : same === false ? "different" : "—"));
   return h("div", { class: "card delta" },
     proven
-      ? h("div", { class: "callout ok" }, h("strong", null, "Replay confirmed. "), "Same charge, same refund, and the second request recorded no new reservation and no Stripe call.")
+      ? h("div", { class: "callout ok" }, h("strong", null, "Replay confirmed. "), "Same charge and Stripe refund ID. The replay recorded no additional reservation or processor result.")
       : h("div", { class: "callout next" }, "These receipts do not by themselves prove a replay. Compare the rows below."),
     h("table", null,
       h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Original"), h("th", null, "Second request"), h("th", null, ""))),

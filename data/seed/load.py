@@ -5,9 +5,8 @@ Reads the JSON files next to this script and upserts them into the database name
 MONGODB_DB (default: clawback) using MONGODB_URI_APP (the clawback_app user).
 
 Written: merchants, policies, customers, charges, domain_fixtures, demo_threads, budget_days.
-Never written: events, entitlements, cases. Safe to run twice: documents are upserted, each
-charge's paid_at is recomputed from days_ago (New York time), and refunded_cents and today's
-reserved_cents are only set on first insert so a re-run never resets money state.
+Never written: events, entitlements, cases. Charge payment facts and daily budgets are
+inserted once. Re-running the seed preserves the original payment date and current ledger.
 
 Charge _ids are PLACEHOLDER_<order_id> until Jason replaces them with real Stripe test
 charge IDs. data/seed/expected.json holds answer keys for tests and demos; it is never loaded.
@@ -20,6 +19,8 @@ import argparse
 import json
 import os
 import sys
+
+from dotenv import dotenv_values
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -117,12 +118,10 @@ def write(db, docs):
     for coll in ("merchants", "policies", "customers", "domain_fixtures", "demo_threads"):
         for d in docs[coll]:
             db[coll].replace_one({"_id": d["_id"]}, d, upsert=True)
-    for d in docs["charges"]:
-        fields = {k: v for k, v in d.items() if k not in ("_id", "refunded_cents")}
-        db.charges.update_one({"_id": d["_id"]}, {"$set": fields, "$setOnInsert": {"refunded_cents": d["refunded_cents"]}}, upsert=True)
-    for d in docs["budget_days"]:
-        fields = {k: v for k, v in d.items() if k not in ("_id", "reserved_cents")}
-        db.budget_days.update_one({"_id": d["_id"]}, {"$set": fields, "$setOnInsert": {"reserved_cents": d["reserved_cents"]}}, upsert=True)
+    for coll in ("charges", "budget_days"):
+        for doc in docs[coll]:
+            db[coll].update_one({"_id": doc["_id"]}, {"$setOnInsert": doc}, upsert=True)
+
 
 
 def main():
@@ -139,7 +138,8 @@ def main():
         print("Seed validation failed:", *errors, sep="\n  ", file=sys.stderr)
         return 1
     docs = build(merchant, policy, customers, charges, threads, domain_fixtures)
-    db_name = os.environ.get("MONGODB_DB", "clawback")
+    file_settings = dotenv_values(Path.cwd() / ".env")
+    db_name = os.environ.get("MONGODB_DB", file_settings.get("MONGODB_DB") or "clawback")
 
     if args.dry_run:
         print(f"Dry run (no database contacted). Would write to database {db_name!r}:")
@@ -149,7 +149,7 @@ def main():
         print("  never written: events, entitlements, cases")
         return 0
 
-    uri = os.environ.get("MONGODB_URI_APP")
+    uri = os.environ.get("MONGODB_URI_APP", file_settings.get("MONGODB_URI_APP"))
     if not uri:
         print("MONGODB_URI_APP is not set.", file=sys.stderr)
         return 1
