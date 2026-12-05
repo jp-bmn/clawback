@@ -170,6 +170,31 @@ def test_days_since_payment_new_york_midnight(db):
     assert after["today"] == "2026-12-05" and after["days_since_payment"] == 31
 
 
+def test_date_only_paid_at_is_a_new_york_date(db):
+    # data/seed/load.py stores paid_at as "YYYY-MM-DD" (the New York date of payment).
+    for paid, days in (("2026-11-05", 30), ("2026-12-05", 0), ("2026-10-06", 60)):
+        db.charges.update_one({"_id": "ch_a1"}, {"$set": {"paid_at": paid}})
+        assert load_facts(db, claim(), NOW)["days_since_payment"] == days
+
+
+def test_seed_loader_charges_age_exactly_days_ago(db):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "data" / "seed" / "load.py"
+    spec = importlib.util.spec_from_file_location("seed_load", path)
+    seed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed)
+    docs = seed.build(*(seed.read(n) for n in ("merchant.json", "policy_v1.json", "customers.json", "charges.json")),
+                      seed.read_threads(), seed.read("domain_fixtures.json"))["charges"]
+    db.charges.delete_many({})
+    db.charges.insert_many(docs)
+    for d in docs:
+        c = Claim(request_id="r", thread_id="t", channel="portal", customer_id=d["customer_id"],
+                  order_ref=d["order_id"], remedy="refund")
+        assert load_facts(db, c)["days_since_payment"] == d["days_ago"], d["order_id"]
+
+
 def test_naive_paid_at_is_utc(db):
     # ch_b1 paid_at 2026-11-20 12:00 naive -> UTC; 15 days before 2026-12-05
     f = load_facts(db, claim(order_ref="ORD-2001", sender_email="bob@bolt.io"), NOW)

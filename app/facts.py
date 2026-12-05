@@ -5,7 +5,7 @@ Returns the facts dict documented in app/models.py. Domain lookup problems never
 registered_days_ago=None and lookup_ok=False.
 """
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 from app.models import DomainEvidence
@@ -34,6 +34,15 @@ def _as_utc(value) -> datetime:
     if isinstance(value, str):
         value = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _paid_ny_date(value) -> date:
+    """New York calendar day of a payment. A date-only string (the seed loader writes
+    "2026-11-23") already is a New York date; reading it as midnight UTC would put it on the
+    previous New York day and age every charge by one day."""
+    if isinstance(value, str) and len(value.strip()) == 10:
+        return date.fromisoformat(value.strip())
+    return _as_utc(value).astimezone(NY).date()
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -117,7 +126,7 @@ def load_facts(db, claim, now: datetime | None = None, domain_lookup=None) -> di
 
     days = None
     if charge and charge.get("paid_at"):
-        days = (today - _as_utc(charge["paid_at"]).astimezone(NY).date()).days
+        days = (today - _paid_ny_date(charge["paid_at"])).days
 
     existing = db.entitlements.find_one({"charge_id": charge["_id"]}) if charge else None
     fingerprint = (customer or {}).get("card_fingerprint")
