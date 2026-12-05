@@ -118,6 +118,11 @@ def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset(
             ledger.event(db, case_id, final.entitlement_id, "decided",
                          {"outcome": final.outcome, "reason": final.reason, "stage": "ledger"})
         decision = final
+    if decision.outcome != "refunded":
+        day = merchant_day()
+        budget = db.budget_days.find_one({"_id": day}) or {
+            "_id": day, "reserved_cents": 0, "cap_cents": policy["limits"]["per_day_cents"]}
+        facts["decision_budget"] = budget
     return facts, decision
 
 
