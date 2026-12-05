@@ -54,11 +54,11 @@ def test_impersonation_and_failed_lookup(env, monkeypatch):
 def test_vague_request_flow_with_reviewer_note(env, monkeypatch):
     notes = []
 
-    async def remember(text):
+    async def remember(text, **kwargs):
         notes.append(text)
         return True
 
-    async def suggest(sender, ref, order_ids):
+    async def suggest(sender, ref, order_ids, **kwargs):
         hit = [n for n in notes if sender in n and "1043" in n]
         return ("1043", "reviewer note") if hit else (None, None)
 
@@ -76,7 +76,7 @@ def test_vague_request_flow_with_reviewer_note(env, monkeypatch):
 
 
 def test_suggestion_the_records_do_not_confirm_is_held(env, monkeypatch):
-    async def suggest(*a):
+    async def suggest(*a, **kwargs):
         return "9999", "bad note"
 
     monkeypatch.setattr(pipeline.memory, "suggest_order", suggest)
@@ -148,10 +148,10 @@ def test_lost_reply_is_unknown_then_manual_reconcile_recovers(env):
 
 @pytest.fixture
 def no_cognee(monkeypatch):
-    async def none(*a):
+    async def none(*a, **kwargs):
         return None, None
 
-    async def remembered(text):
+    async def remembered(text, **kwargs):
         return True
 
     monkeypatch.setattr(pipeline.memory, "suggest_order", none)
