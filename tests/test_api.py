@@ -20,6 +20,31 @@ def test_portal_request_is_a_verified_requester_and_never_calls_stripe_directly(
     assert len(env.stripe.creates) == 1
 
 
+def test_portal_response_never_discloses_the_billing_record(env):
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    r = api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1042", "remedy": "refund"})
+    body = r.json()
+    assert set(body) == {"receipt", "decision_ms"} and body["receipt"]["outcome"] == "refunded"
+    text = r.text
+    for secret in ("cfo@acme-supply.com", "billing_contact", "verified_requesters", "ap-billing@acme-supply.com",
+                   "fp_acme", "known_domains"):
+        assert secret not in text, secret
+    held = api.post("/portal/requests", json={"customer_id": "cus_gold", "order_id": "1043"}).json()
+    assert held["receipt"]["reason"] == "unverified_requester" and "boss@goldco.com" not in json.dumps(held)
+
+
+def test_queue_shows_what_stripe_reported_not_just_the_decision(env):
+    env.stripe.script = ["failed", "lose_reply"]
+    failed, lost, held = run(env, claim("1042")), run(env, claim("1043")), run(env, claim("1044"))
+    private = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    judge = TestClient(create_judge_app(Deps("judge", env.client, env.db)))
+    for rows in (private.get("/admin/queue").json(), judge.get("/queue").json()):
+        by_case = {r["case_id"]: r for r in rows}
+        assert by_case[failed["_id"]]["outcome"] == "refunded" and by_case[failed["_id"]]["stripe_status"] == "failed"
+        assert by_case[lost["_id"]]["stripe_status"] == "unknown"
+        assert by_case[held["_id"]]["outcome"] == "held" and by_case[held["_id"]]["stripe_status"] is None
+
+
 def test_post_thread_through_intake_and_judge_view_is_read_only_and_redacted(env):
     def llm(prompt):
         return json.dumps({"order_ref": "1042", "remedy": "refund", "amount_cents": 4500,

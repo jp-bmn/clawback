@@ -63,11 +63,40 @@ def _case_view(db, case: dict, redact: bool = False) -> dict:
             "receipt": jsonable_encoder(judge_view(r) if redact else r.model_dump())}
 
 
-def _queue_row(c: dict) -> dict:
-    d = c.get("decision") or {}
-    return {"case_id": c["_id"], "request_id": c.get("request_id"), "thread_id": c.get("thread_id"),
-            "outcome": d.get("outcome"), "reason": d.get("reason"), "amount_cents": d.get("amount_cents"),
-            "created_at": jsonable_encoder(c.get("created_at"))}
+def _stripe_statuses(db, case_ids: list[str]) -> dict[str, str]:
+    """Latest Stripe result per case from the event log, same rule as receipts.build_receipt.
+    Readable by the judge user, which cannot read `entitlements`."""
+    last: dict[str, str] = {}
+    events = db.events.find({"case_id": {"$in": case_ids}, "type": {"$in": ["stripe_result", "stripe_unreachable"]}},
+                            {"_id": 0, "case_id": 1, "type": 1, "payload": 1, "at": 1}).sort("at", 1)
+    for e in events:
+        last[e["case_id"]] = (e.get("payload") or {}).get("status", "unknown") if e["type"] == "stripe_result" else "unknown"
+    return last
+
+
+def _queue_rows(db, cases: list[dict]) -> list[dict]:
+    """`outcome` is the rules' decision. `stripe_status` says what Stripe actually reported, so a
+    refund that failed or is unverified is not shown as simply \"refunded\"."""
+    statuses = _stripe_statuses(db, [c["_id"] for c in cases])
+    rows = []
+    for c in cases:
+        d = c.get("decision") or {}
+        status = statuses.get(c["_id"])
+        if status is None and d.get("outcome") == "refunded":
+            status = "unknown"  # decided to refund, no Stripe result recorded: never invent one
+        rows.append({"case_id": c["_id"], "request_id": c.get("request_id"), "thread_id": c.get("thread_id"),
+                     "outcome": d.get("outcome"), "reason": d.get("reason"), "amount_cents": d.get("amount_cents"),
+                     "stripe_status": status, "created_at": jsonable_encoder(c.get("created_at"))})
+    return rows
+
+
+def _portal_view(db, case: dict) -> dict:
+    """What a customer may see about their own request: the result, never the billing record."""
+    r = _receipt(db, case)
+    return {"case_id": r.case_id, "outcome": r.outcome, "reason": r.reason, "clause_id": r.clause_id,
+            "amount_cents": r.amount_cents, "next_action": r.next_action,
+            "stripe_status": r.stripe_status, "stripe_refund_id": r.stripe_refund_id,
+            "execution_verified": r.execution_verified}
 
 
 def _budget(db) -> dict:
@@ -137,9 +166,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
                       channel="portal", customer_id=body.customer_id, order_ref=body.order_id,
                       remedy=body.remedy, quote=body.message[:300])
         case = pipeline.process_claim(deps.client, deps.db, claim, None, deps.stripe_client)
-        out = _case_view(deps.db, case)
-        out["decision_ms"] = round((time.perf_counter() - t0) * 1000)
-        return out
+        return {"receipt": _portal_view(deps.db, case), "decision_ms": round((time.perf_counter() - t0) * 1000)}
 
     @api.get("/portal/customers")
     def portal_customers():
@@ -161,7 +188,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     @api.get("/admin/queue")
     def admin_queue(limit: int = 100):
-        return [_queue_row(c) for c in deps.db.cases.find().sort("created_at", -1).limit(limit)]
+        return _queue_rows(deps.db, list(deps.db.cases.find().sort("created_at", -1).limit(max(1, min(limit, 500)))))
 
     @api.get("/admin/receipts/{case_id}")
     def admin_receipt(case_id: str):
@@ -216,7 +243,7 @@ def create_judge_app(deps: Deps | None = None) -> FastAPI:
 
     @api.get("/queue")
     def queue(limit: int = 100):
-        return [_queue_row(c) for c in deps.db.cases.find().sort("created_at", -1).limit(limit)]
+        return _queue_rows(deps.db, list(deps.db.cases.find().sort("created_at", -1).limit(max(1, min(limit, 500)))))
 
     @api.get("/receipts/{case_id}")
     def receipt(case_id: str):
