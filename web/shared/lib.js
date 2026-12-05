@@ -35,6 +35,23 @@ export function badge(value, label) {
   return h("span", { class: `badge b-${v.replace(/[^a-z_]/g, "")}` }, label ?? words(value ?? "no call"));
 }
 
+// Stripe result badge. "unknown" is shown as "unverified": Stripe's reply was not confirmed,
+// which is neither a hold nor a success.
+export function stripeBadge(status) {
+  if (status == null) return h("span", { class: "mute" }, "—");
+  if (status === "unknown") return h("span", { class: "badge b-unverified", title: "Stripe's reply is not confirmed" }, "⚠ unverified");
+  return badge(status);
+}
+
+// A refund decision is only as good as Stripe's confirmation: never show it as plain "refunded"
+// until Stripe has said pending, succeeded or failed.
+export function outcomeBadge(outcome, stripeStatus) {
+  const unconfirmed = (outcome === "refunded" || outcome === "replayed") && stripeStatus === "unknown";
+  if (unconfirmed) return h("span", { class: "badge b-unverified", title: "Decided to refund; Stripe has not confirmed" }, `⚠ ${words(outcome)} · unverified`);
+  if (outcome === "refunded" && stripeStatus === "failed") return h("span", { class: "badge b-failed" }, "refund failed");
+  return badge(outcome);
+}
+
 export function shortId(id) {
   const s = String(id ?? "");
   return s.length > 10 ? s.slice(0, 8) : s;
@@ -57,7 +74,9 @@ export async function call(method, path, body) {
   try { data = await res.json(); } catch { /* empty body */ }
   if (!res.ok) {
     const d = data && data.detail;
-    throw new Error(typeof d === "string" ? d : d ? JSON.stringify(d) : `${res.status} ${res.statusText}`);
+    const err = new Error(typeof d === "string" ? d : d ? JSON.stringify(d) : `${res.status} ${res.statusText}`);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }

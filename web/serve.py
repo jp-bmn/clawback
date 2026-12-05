@@ -7,6 +7,10 @@ If app/main.py mounts web/ at /ui itself, this file is not needed.
     python -m web.serve --mode judge   # port 8090 -> http://127.0.0.1:8080 (judge API), GET only
     python -m web.serve --mode admin   # port 8001 -> http://127.0.0.1:8000 (private API)
 
+admin mode adds the `X-Admin-Token` header from the ADMIN_TOKEN environment variable to every
+request it forwards, so the browser never holds the token. The API (feat/admin-token-auth)
+answers 401 without it.
+
 judge mode is read-only: only GET on /queue, /receipts/*, /budget/today and /health is
 forwarded; everything else is refused here, and the API's read-only database user would
 refuse the write anyway. admin mode is private: never share its port.
@@ -34,11 +38,14 @@ def _judge_allowed(method: str, path: str) -> bool:
     return method == "GET" and any(path == p or path.startswith(p) for p in JUDGE_GET_PATHS)
 
 
-def create_app(mode: str, upstream: str | None = None, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+def create_app(mode: str, upstream: str | None = None, transport: httpx.AsyncBaseTransport | None = None,
+               admin_token: str | None = None) -> FastAPI:
     if mode not in DEFAULTS:
         raise ValueError("mode must be 'judge' or 'admin'")
     base = (upstream or DEFAULTS[mode][0]).rstrip("/")
-    admin_token = os.environ.get("ADMIN_TOKEN", "").strip() if mode == "admin" else ""
+    if admin_token is None:
+        admin_token = os.environ.get("ADMIN_TOKEN", "")
+    admin_token = admin_token.strip() if mode == "admin" else ""
     app = FastAPI(title=f"Clawback web ({mode})")
     app.mount("/ui", StaticFiles(directory=ROOT, html=True), name="ui")
 
