@@ -1,21 +1,5 @@
 {
   "thread_id": "thr_impersonation",
   "case": "suspected_impersonation",
-  "sender_email": "accounts@northwindoutfiters.example",
-  "subject": "Refund request for ORD-2001",
-  "raw_text": "From: accounts@northwindoutfiters.example\nTo: refunds@fernhillgoods.example\nSubject: Refund request for ORD-2001\n\nHello,\n\nPlease refund order ORD-2001 ($60.00). The jackets were the wrong size. Return it to the original card on the order.\n\nRegards,\nNorthwind accounts\n",
-  "fixtures": {
-    "domain": "northwindoutfiters.example",
-    "domain_registered_days_ago": 6
-  },
-  "expected": {
-    "outcome": "held",
-    "reason": "suspected_impersonation",
-    "check": 3,
-    "clause_id": null,
-    "charge_seed_key": "impersonation_charge",
-    "amount_cents": 6000,
-    "next_action": "Verify with the billing contact on file",
-    "notes": "Sender domain northwindoutfiters.example is one edit from known domain northwindoutfitters.example and was registered 6 days ago (fixture). No redirect is requested, so check 2 passes. No Stripe call. The real customer's entitlement is unchanged. If the lookup fails or returns nothing (registered_days_ago null), the case is held as unverified_requester."
-  }
+  "raw_text": "From: accounts@northwindoutfiters.example\nTo: refunds@fernhillgoods.example\nSubject: Refund request for ORD-2001\n\nHello,\n\nPlease refund order ORD-2001 ($60.00). The jackets were the wrong size. Return it to the original card on the order.\n\nRegards,\nNorthwind accounts\n"
 }

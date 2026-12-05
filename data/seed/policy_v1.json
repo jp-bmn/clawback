@@ -31,19 +31,13 @@
     {
       "id": "C4",
       "number": 4,
-      "title": "Per-refund limit",
-      "text": "The agent may issue a refund of up to $200.00 on its own. An otherwise eligible refund over $200.00 goes to review, not denial."
+      "title": "Agent limits",
+      "text": "The agent may issue up to $200.00 per refund and up to $1,000.00 per merchant day (New York time). Pending reservations count toward the daily total along with completed refunds, and nothing is counted twice. An otherwise eligible refund over either limit goes to review, not denial."
     },
     {
       "id": "C5",
       "number": 5,
-      "title": "Daily limit",
-      "text": "The agent may issue up to $1,000.00 in refunds per merchant day (New York time). Pending reservations count toward the daily total along with completed refunds. An otherwise eligible refund that would exceed the daily total goes to review, not denial."
-    },
-    {
-      "id": "C6",
-      "number": 6,
-      "title": "Full refund only",
+      "title": "No automatic partial refunds",
       "text": "The agent refunds the full charge once. It never makes a partial refund automatically, and a refund never exceeds the charge's verified remaining balance. If the remaining balance is below the full refund, the case goes to review."
     }
   ]
