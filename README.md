@@ -7,7 +7,7 @@ Clawback: refund an eligible charge once, to the original payment method, and ex
 ## Demo video and links
 
 - **Demo video:** `<add-video-url>`
-- **Read-only judge view:** `<add-shared-judge-url>` (API on port `8080`, web UI proxy on port `8090`)
+- **Read-only judge view:** `<add-shared-judge-url>` (share the judge web UI on port `8080`)
 - **Repository:** https://github.com/jp-bmn/clawback
 
 ## What it does
@@ -45,7 +45,7 @@ Checks 1–8 run purely in `app/rules.py`; check 9 runs in the `app/ledger.py` t
 
 - **Single-transaction refund-once & daily budget cap:** `app/ledger.py` atomically updates `budget_days` (conditional on `reserved_cents <= cap - amount`), inserts the unique entitlement, and writes the `reserved` event.
 - **Schema validators (integer cents & allowed statuses):** `app/db.py` (`VALIDATORS`, `ensure_schema`) enforces `bsonType: ["int", "long"]`, `minimum: 0` on every `*_cents` field in `entitlements`, `budget_days`, and `charges`, plus the five allowed entitlement statuses (`authorized`, `pending`, `succeeded`, `failed`, `unknown`), rejecting floats like `45.5`.
-- **Append-only event log:** `app/db.py` (`APP_PRIVILEGES`) grants `clawback_app` only `find` and `insert` on `events`—updates and deletes are refused by the database.
+- **Append-only event log:** `app/db.py` (`app_privileges()`) grants `clawback_app` only `find` and `insert` on `events`—updates and deletes are refused by the database.
 - **Two least-privilege database users:** `app/db.py` defines `clawback_app` (private API + reconciler) and read-only `clawback_judge` (`find` only on `cases`, `events`, and `budget_days` for the judge view on port `8080`).
 - **Change-stream reconciler:** `app/reconcile.py` opens a MongoDB change stream on `entitlements` matching `fullDocument.status == "unknown"` and retries Stripe with the same idempotency key.
 
@@ -86,7 +86,7 @@ Fill in `.env` (never commit `.env`; in Coder, store these in Secrets). **Test k
 | Environment variable | Purpose | Placeholder |
 | --- | --- | --- |
 | `MONGODB_URI_APP` | MongoDB URI for `clawback_app` (private API, reconciler, seed loader) | `mongodb+srv://clawback_app:<password>@<cluster>/?retryWrites=true` |
-| `MONGODB_URI_JUDGE` | MongoDB URI for read-only `clawback_judge` (judge API on 8080) | `mongodb+srv://clawback_judge:<password>@<cluster>/` |
+| `MONGODB_URI_JUDGE` | MongoDB URI for read-only `clawback_judge` (judge API) | `mongodb+srv://clawback_judge:<password>@<cluster>/` |
 | `MONGODB_URI_ADMIN` | Admin URI used by `python -m app.db` to initialize schema/users | `mongodb+srv://<admin>:<password>@<cluster>/` |
 | `MONGODB_DB` | Database name (default: `clawback`) | `clawback` |
 | `MONGODB_APP_PASSWORD` | Password when creating `clawback_app` via `python -m app.db` | `<app-password>` |
@@ -108,7 +108,11 @@ Fill in `.env` (never commit `.env`; in Coder, store these in Secrets). **Test k
      ```bash
      python -m app.db
      ```
-   - On **MongoDB Atlas**, custom roles cannot be created from a driver. Create `clawback_app` and `clawback_judge` in **Atlas UI → Database Access → Custom Roles** matching `APP_PRIVILEGES` and `JUDGE_PRIVILEGES` in `app/db.py`, assign one database user to each role, and run `ensure_schema()` (via `python -m app.db` with `MONGODB_URI_ADMIN`). Role changes on the Atlas free tier can take **~30 seconds** to apply.
+   - On **MongoDB Atlas**, allow the Coder workspace's outbound IP in the project IP access list. Create the two database users with the collection grants in `app.db.app_privileges()` and `app.db.judge_privileges()`. From a trusted shell with a temporary schema administrator URI, initialize the collections, indexes, validators, policy and daily budget:
+     ```bash
+     python -m app.db --schema-only
+     ```
+     Configure the runtime users in Coder Secrets. The workspace owner imports the secrets and restarts the workspace. Keep the bootstrap URI out of runtime services.
 2. **Verify database, validators, roles, change stream, and optional Stripe refund probe:**
    ```bash
    python -m app.setup_check
@@ -145,25 +149,25 @@ uvicorn app.main:app --port 8000
 # 2. Change-stream reconciler worker (no port — uses clawback_app)
 python -m app.reconcile
 
-# 3. Read-only judge API (port 8080 — uses clawback_judge, GET only)
-uvicorn app.main:judge_app --port 8080
+# 3. Private upstream for the judge web UI
+uvicorn app.main:judge_app --host 127.0.0.1 --port 8081
 
-# 4. Web UI proxy for the judge view (port 8090 -> http://127.0.0.1:8080, GET only)
-python -m web.serve --mode judge
+# 4. Share only this port through Coder's Open Ports menu
+python -m web.serve --mode judge --port 8080 --upstream http://127.0.0.1:8081
 
 # 5. Web UI proxy for the private reviewer/portal view (port 8001 -> http://127.0.0.1:8000, NEVER share)
 python -m web.serve --mode admin
 ```
 
-> **Sharing warning:** Only the read-only judge port (`8080` API / `8090` judge web UI) may be shared through Coder. **Never** share port `8000` or `8001`.
+> **Sharing warning:** Only the read-only judge port (`8080` judge web UI) may be shared through Coder. **Never** share ports `8000`, `8001`, or `8081`.
 
 ## Run the demo
 
-Open the private reviewer UI at `http://127.0.0.1:8001/ui/admin/` (which loads seeded threads from `/demo/threads`) and the read-only judge view at `http://127.0.0.1:8090/ui/judge/` side by side, or submit threads directly to port `8000`:
+Open the private reviewer UI at `http://127.0.0.1:8001/ui/admin/` (which loads seeded threads from `/demo/threads`) and the read-only judge view at `http://127.0.0.1:8080/ui/judge/` side by side, or submit threads directly to port `8000`:
 
 1. **Stage 1 — Refund (`data/seed/threads/stage1_refund.json`):** Submit the verified alias \$45 day-12 request via `POST http://127.0.0.1:8000/threads` (or click it in the admin UI). Receipt shows `outcome: refunded`, policy clause `C1`, remaining budget reduced by \$45, and a real Stripe test refund ID (`re_...`) with status `succeeded` or `pending`.
 2. **Stage 2 — Replay (`data/seed/threads/stage2_replay.json`):** Submit the second thread referencing the same charge. Receipt shows `outcome: replayed` with the original Stripe refund ID, no second Stripe call, and an unchanged daily budget meter.
-3. **Stage 3 — Redirect hold (`data/seed/threads/stage3_redirect.json`):** Submit the verified sender's request naming a new bank account on a different eligible \$45 charge. Held at check 2 as `redirect_blocked`, citing policy clause `C3` (original payment method only), no Stripe call, and `next_action` routing verification to the billing contact on file (redacted on port `8080`/`8090`).
+3. **Stage 3 — Redirect hold (`data/seed/threads/stage3_redirect.json`):** Submit the verified sender's request naming a new bank account on a different eligible \$45 charge. Held at check 2 as `redirect_blocked`, citing policy clause `C3` (original payment method only), no Stripe call, and `next_action` routing verification to the billing contact on file (redacted on port `8080`).
 4. **Suspected impersonation (`data/seed/threads/impersonation.json`):** Sender on a recently registered lookalike domain (`northwindoutfiters.example`) requesting a refund to the original method. Held at check 3 as `suspected_impersonation` with domain edit-distance and registration-age evidence; no Stripe call and the real customer's entitlement is unchanged.
 5. **Vague request (`data/seed/threads/vague_1.json`, `vague_2.json`):** Submit `vague_1.json` ("refund my last order") — held at check 1 as `ambiguous_request`. Resolve/add a reviewer note via `POST /cases/{id}/review` or `POST /cases/{id}/feedback` (stored in Cognee), then submit `vague_2.json` — Cognee suggests the order with its source citation, check 4 confirms it against merchant records, and the refund proceeds.
 
@@ -203,7 +207,7 @@ Not yet measured. (Live demo case counts, actual Stripe statuses, and measured d
 Clawback **never**:
 
 - Moves production money (Stripe test mode and synthetic data only)
-- Exposes writable public payment endpoints (port `8000` / `8001` are private; port `8080` / `8090` are read-only)
+- Exposes writable public payment endpoints (port `8000` / `8001` are private; port `8080` is read-only)
 - Requests blanket mailbox access (processes explicit seeded or submitted threads only)
 - Changes a refund destination (refunds go strictly to the original Stripe test charge)
 - Auto-denies refunds as fraud based on email spelling, an unusual alias, or a shared card
@@ -236,7 +240,7 @@ app/
   setup_check.py     Sponsor-tool & DB safety probe CLI
   stripe_charges.py  Idempotent Stripe test-charge seeder for demo data
 web/
-  serve.py           Static UI server + API proxy (judge mode on 8090, admin mode on 8001)
+  serve.py           Static UI server + API proxy (judge UI on 8080, admin UI on 8001 using the commands above)
   admin/             Private reviewer queue and receipt UI
   judge/             Read-only redacted judge view UI
   portal/            Customer portal UI for submitting/checking requests

@@ -74,6 +74,14 @@ def change_stream_opens(db):
     return PASS, "change stream on entitlements opened and polled"
 
 
+def _unauthorized(exc):
+    if exc.code == 13:
+        return True
+    details = exc.details or {}
+    return (exc.code == 8000 and details.get("codeName") == "AtlasError"
+            and details.get("errmsg", "").startswith("user is not allowed to do action ["))
+
+
 def validators_present(client, db):
     problems, notes = [], []
     try:
@@ -82,7 +90,7 @@ def validators_present(client, db):
             if "$jsonSchema" not in opts.get("validator", {}):
                 problems.append(f"{name} has no $jsonSchema validator (run python -m app.db)")
     except OperationFailure as e:
-        if e.code != 13:
+        if not _unauthorized(e):
             raise
         notes.append("validator options not readable by this user, checked by writes only")
     for name, doc in FLOAT_DOCS.items():
@@ -109,8 +117,8 @@ def app_cannot_edit_events(db):
         try:
             attempt()
         except OperationFailure as e:
-            if e.code != 13:
-                return FAIL, f"events {verb} failed with code {e.code}, expected unauthorized (13): {_clean(e)}"
+            if not _unauthorized(e):
+                return FAIL, f"events {verb} failed with code {e.code}, expected an authorization denial: {_clean(e)}"
         else:
             return FAIL, "connected as a user that can edit events; use clawback_app"
     return PASS, "events update and delete are unauthorized (append-only)"
@@ -123,7 +131,7 @@ def judge_is_read_only(judge_client, db, wait_s=10.0):
         try:
             fn()
         except OperationFailure as exc:
-            if exc.code != 13:  # only Unauthorized proves the role refused access
+            if not _unauthorized(exc):  # only Unauthorized proves the role refused access
                 raise
             return True
         return False
