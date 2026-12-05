@@ -152,6 +152,33 @@ def test_charge_not_owned_by_customer():
     assert run(f=f).reason == "charge_unverified"
 
 
+@pytest.mark.parametrize("field", ["amount_cents", "refunded_cents", "disputed"])
+def test_missing_charge_state_holds_cash(field):
+    f = facts()
+    del f["charge"][field]
+    decision = run(f=f)
+    assert (decision.outcome, decision.reason) == ("held", "charge_unverified")
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("amount_cents", 0), ("amount_cents", -1), ("amount_cents", 0.5),
+    ("amount_cents", True), ("refunded_cents", -1), ("refunded_cents", 5_001),
+    ("refunded_cents", False), ("refunded_cents", 0.0), ("refunded_cents", None),
+    ("disputed", 0), ("disputed", "false"), ("disputed", None),
+])
+def test_invalid_charge_state_holds_cash(field, value):
+    f = facts()
+    f["charge"][field] = value
+    decision = run(f=f)
+    assert (decision.outcome, decision.reason) == ("held", "charge_unverified")
+
+
+def test_replay_uses_existing_decision_when_refunded_balance_is_missing():
+    f = facts(existing_entitlement={"_id": "ch_1:full", "amount_cents": 5_000})
+    del f["charge"]["refunded_cents"]
+    assert run(f=f).outcome == "replayed"
+
+
 def test_disputed():
     f = facts()
     f["charge"]["disputed"] = True
