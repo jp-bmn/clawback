@@ -39,6 +39,30 @@ def test_execute_without_api_key_is_unknown_not_an_exception(db, monkeypatch):
     assert db.events.find_one({"type": "stripe_unreachable"})["payload"]["error"] == "_MissingKey"
 
 
+@pytest.mark.parametrize("key", ["sk_live_abc123", "rk_live_abc123", "pk_test_abc123", "abc123"])
+def test_non_test_mode_key_is_refused_before_any_stripe_call(db, monkeypatch, key):
+    import stripe
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", key)
+    monkeypatch.setattr(stripe.Refund, "create", lambda **kw: pytest.fail("Stripe was called"))
+    monkeypatch.setattr(stripe, "api_key", None)
+    ent = reserved_ent(db)
+    out = execute(db, ent)
+    assert out["status"] == "unknown" and stripe.api_key is None
+    assert db.events.find_one({"type": "stripe_unreachable"})["payload"]["error"] == "_NotTestKey"
+    assert key not in str(list(db.events.find()))
+
+
+def test_test_mode_key_is_used(db, monkeypatch):
+    import stripe
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_abc123")
+    monkeypatch.setattr(stripe, "api_key", None)
+    monkeypatch.setattr(stripe.Refund, "create", lambda **kw: type("R", (), {"id": "re_1", "status": "succeeded"})())
+    assert execute(db, reserved_ent(db))["status"] == "succeeded"
+    assert stripe.api_key == "sk_test_abc123"
+
+
 def test_any_stripe_exception_becomes_unknown(db):
     ent = reserved_ent(db)
 
