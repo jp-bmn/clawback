@@ -7,3 +7,5 @@ __pycache__/
 .DS_Store
 .cognee_system/
 .data_storage/
+# output of python -m app.stripe_charges (Stripe test ids; paste into data/seed, do not commit)
+stripe_ids.json
