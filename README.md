@@ -4,15 +4,15 @@ Clawback: refund an eligible charge once, to the original payment method, and ex
 
 > **Test-mode prototype:** Clawback uses Stripe test mode (`sk_test_...` / `rk_test_...`) and synthetic data only. It is not a production payment processor or fraud detector.
 
-## Demo video and links
+## Demo and results
 
-- **Demo video:** `<add-video-url>`
-- **Read-only judge view:** `<add-shared-judge-url>` (share the judge web UI on port `8080`)
-- **Repository:** https://github.com/jp-bmn/clawback
+The [recorded rehearsal results](#results) cover the three stage cases and a separate reviewer-note run. The video and shared judge URL are awaiting publication.
 
 ## What it does
 
-Clawback lets a billing reviewer hand routine refund requests to an agent without giving the inbox authority to move money. For every synthetic customer thread, it produces one receipt answering three questions: is a cash refund owed, may the agent issue it, and what actually happened? Refunds are capped at \$200 per refund and \$1,000 per merchant day (America/New_York), return strictly to the original Stripe test charge, and execute at most once per entitlement even across duplicate threads or concurrent races. Redirect requests and suspected lookalike-domain impersonation are held for verification with the billing contact on file, while vague requests ("refund my last order") use Cognee to suggest an order from thread history and reviewer notes—subject to independent confirmation against merchant records.
+A billing reviewer can delegate an eligible refund to the original Stripe test charge. Automatic refunds are capped at $200. A reviewer can approve a larger eligible refund within the $1,000 daily budget, which resets on the New York calendar day. A replay of an existing entitlement reuses the reservation. Receipts distinguish the decision from the processor's reported status. Redirects and suspected impersonation go to review. For a vague request, Cognee can cite a reviewer note to suggest an order. The merchant rules check the suggestion.
+
+The private customer portal simulates login with a seeded account picker. Keep it and the reviewer UI inside the workspace.
 
 ## How it works
 
@@ -41,7 +41,9 @@ Checks 1–8 run purely in `app/rules.py`; check 9 runs in the `app/ledger.py` t
 8. **Amount is \$200 or less (`<= 20000` cents)** — otherwise held as `over_per_refund_limit`.
 9. **Daily budget transaction reserves `amount_cents` within the \$1,000 cap (`100000` cents)** — otherwise held as `daily_budget`.
 
-## What Atlas enforces
+## Database controls after schema setup
+
+The release tests verified these controls on an authenticated local MongoDB replica set. The hosted Atlas checks and their results appear under [Results](#results).
 
 - **Single-transaction refund-once & daily budget cap:** `app/ledger.py` atomically updates `budget_days` (conditional on `reserved_cents <= cap - amount`), inserts the unique entitlement, and writes the `reserved` event.
 - **Schema validators (integer cents & allowed statuses):** `app/db.py` (`VALIDATORS`, `ensure_schema`) enforces `bsonType: ["int", "long"]`, `minimum: 0` on every `*_cents` field in `entitlements`, `budget_days`, and `charges`, plus the five allowed entitlement statuses (`authorized`, `pending`, `succeeded`, `failed`, `unknown`), rejecting floats like `45.5`.
@@ -53,9 +55,9 @@ Checks 1–8 run purely in `app/rules.py`; check 9 runs in the `app/ledger.py` t
 
 | Tool | What it does in Clawback | File(s) |
 | --- | --- | --- |
-| **MongoDB Atlas** | Ledger transactions, `$jsonSchema` validators, append-only `events`, least-privilege `clawback_app` / `clawback_judge` roles, change-stream reconciliation | `app/db.py`, `app/ledger.py`, `app/reconcile.py`, `app/setup_check.py` |
-| **Cognee** | Remembers threads and reviewer notes; suggests an order ID + citation for vague requests (disabled via `COGNEE_ENABLED=0` fallback) | `app/memory.py`, `app/pipeline.py`, `scripts/check_cognee.py` |
-| **Coder** | Cloud dev workspace, Secrets management, shared read-only port, and Coder Agent task workflows | `AGENTS.md`, `docs/agents/`, `scripts/check_agent_paths.py` |
+| **MongoDB Atlas** | The Coder probes confirmed connectivity, a transaction, a change stream and role restrictions. Hosted fractional-cent validation was incomplete at rehearsal time. The recorded refund ran on local MongoDB. | `app/db.py`, `app/ledger.py`, `app/reconcile.py`, `app/setup_check.py` |
+| **Cognee** | Stores reviewer feedback and review resolutions by customer. In the rehearsal it cited the original reviewer case when suggesting an order. | `app/memory.py`, `app/pipeline.py`, `scripts/check_cognee.py` |
+| **Coder** | Hosted the private rehearsal, including Gemini, Cognee, Stripe test mode and the local replica set. Port 8080 is the designated judge UI for sharing. | `AGENTS.md`, `docs/agents/`, `scripts/check_agent_paths.py` |
 | **Gemini** | Extracts structured `Claim` JSON from redacted refund threads | `app/intake.py`, `scripts/check_gemini.py` |
 
 *Not an event partner:* **Stripe (test mode only)** executes test refunds with idempotency keys (`app/execute.py`, `app/stripe_charges.py`).
@@ -177,6 +179,8 @@ Open the private reviewer UI at `http://127.0.0.1:8001/ui/admin/` (which loads s
 
 ## Tests
 
+The PR check **Authenticated replica-set tests** runs the suite with a disposable database and fails on skipped tests. Its model and processor tests use fixtures. For protected branches, require this check and one approving review in GitHub.
+
 ```bash
 # Use an authenticated disposable replica set. Its test user must be able
 # to create and drop databases, custom roles and database users.
@@ -207,7 +211,7 @@ Coder rehearsal on December 5, 2026 at 15:52 ET in workspace `jp-bmn/clawback`, 
 | 2 · Replay | Replayed | Same refund ID as stage 1 | 861 ms | $45 / $955 |
 | 3 · Redirect | Held under `redirect_blocked`, clause C3 | No Stripe result | 705 ms | $45 / $955 |
 
-Three cases produced one refund, one replay and one hold. Median decision time was 861 ms, p95 was 2,038 ms, and all three decisions completed within ten seconds. Atlas connection and role probes succeeded, but hosted validators for fractional amounts were missing. The rehearsal used the local replica-set fallback.
+Three cases produced one refund, one replay and one hold. Across these three cases the median was 861 ms and the nearest-rank p95 was 2,038 ms, the slowest of the three. These figures describe this rehearsal. Atlas connection and role probes succeeded, but hosted validators for fractional amounts were missing. The rehearsal used the local replica-set fallback.
 
 A separate Coder HTTP API run on commit `5da6347` used a fresh authenticated local replica set, live Gemini, Cognee with Gemini embeddings, and Stripe test mode. The first “my last order” request was held as `ambiguous_request` in 1,409 ms with no reservation. Cognee stored the reviewer note in 19,714 ms. The second request cited the first case and identified `ORD-3004` in a 2,795 ms decision. One $38 Stripe test refund succeeded, leaving $962 in that run’s daily budget.
 
@@ -218,7 +222,6 @@ To repeat the isolated memory check, configure generation and embedding credenti
 Clawback **never**:
 
 - Moves production money (Stripe test mode and synthetic data only)
-- Exposes writable public payment endpoints (port `8000` / `8001` are private; port `8080` is read-only)
 - Requests blanket mailbox access (processes explicit seeded or submitted threads only)
 - Changes a refund destination (refunds go strictly to the original Stripe test charge)
 - Auto-denies refunds as fraud based on email spelling, an unusual alias, or a shared card
