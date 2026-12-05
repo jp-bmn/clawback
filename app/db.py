@@ -30,9 +30,10 @@ _ROLE_ENV = {"app": "MONGODB_URI_APP", "judge": "MONGODB_URI_JUDGE"}
 MERCHANT_TZ = ZoneInfo("America/New_York")
 STATUSES = ["authorized", "pending", "succeeded", "failed", "unknown"]
 
-# Includes the collections data/seed/load_seed.py writes (merchants, domain_fixtures, demo_threads).
+# Includes the collections data/seed/load_seed.py writes (merchants, domain_fixtures, demo_threads)
+# and `_setup_check`, the scratch collection app/setup_check.py writes (and deletes) in a transaction.
 COLLECTIONS = ["policies", "merchants", "customers", "charges", "entitlements", "budget_days",
-               "cases", "events", "domain_fixtures", "demo_threads"]
+               "cases", "events", "domain_fixtures", "demo_threads", "_setup_check"]
 # Everything the app may read and write. `events` is deliberately absent.
 APP_RW_COLLECTIONS = [c for c in COLLECTIONS if c != "events"]
 JUDGE_READ_COLLECTIONS = ["cases", "events", "budget_days"]
