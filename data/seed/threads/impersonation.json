@@ -1,0 +1,5 @@
+{
+  "thread_id": "thr_impersonation",
+  "case": "suspected_impersonation",
+  "raw_text": "From: accounts@northwindoutfiters.example\nTo: refunds@fernhillgoods.example\nSubject: Refund request for ORD-2001\n\nHello,\n\nPlease refund order ORD-2001 ($60.00). The jackets were the wrong size. Return it to the original card on the order.\n\nRegards,\nNorthwind accounts\n"
+}

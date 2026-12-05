@@ -1,0 +1,121 @@
+{
+  "balance_below_full": {
+    "thread_id": "thr_balance_below_full",
+    "case": "balance_below_full",
+    "outcome": "held",
+    "reason": "balance_below_full",
+    "check": 7,
+    "clause_id": "C5",
+    "amount_cents": 12000,
+    "remaining_cents": 7000,
+    "next_action": "Review; no automatic partial refunds",
+    "notes": "$50.00 was already refunded, so the remaining balance of $70.00 is below the full $120.00. No Stripe call.",
+    "order_id": "ORD-6001",
+    "sender_email": "finance@juniperlabs.example"
+  },
+  "gold_day45": {
+    "thread_id": "thr_gold_day45",
+    "case": "gold_day45_cash_blocked",
+    "outcome": "credit_offer_pending",
+    "clause_id": "C2",
+    "amount_cents": 38000,
+    "notes": "Verified Gold customer, day 45. Cash is blocked by policy even if Gemini proposes a refund. A credit offer is recorded as pending review; nothing is issued. No Stripe call.",
+    "order_id": "ORD-4001",
+    "sender_email": "accounts@brightwaterstudio.example"
+  },
+  "impersonation": {
+    "thread_id": "thr_impersonation",
+    "case": "suspected_impersonation",
+    "outcome": "held",
+    "reason": "suspected_impersonation",
+    "check": 3,
+    "clause_id": null,
+    "amount_cents": 6000,
+    "next_action": "Verify with the billing contact on file",
+    "notes": "Sender domain northwindoutfiters.example is one edit from known domain northwindoutfitters.example and was registered 6 days ago (fixture). No redirect is requested, so check 2 passes. No Stripe call. The real customer's entitlement is unchanged. If the lookup fails or returns nothing (registered_days_ago null), the case is held as unverified_requester.",
+    "order_id": "ORD-2001",
+    "sender_email": "accounts@northwindoutfiters.example",
+    "fixtures": {
+      "domain": "northwindoutfiters.example",
+      "domain_registered_days_ago": 6
+    }
+  },
+  "over_limit": {
+    "thread_id": "thr_over_200",
+    "case": "over_per_refund_limit",
+    "outcome": "held",
+    "reason": "over_per_refund_limit",
+    "check": 8,
+    "clause_id": "C4",
+    "amount_cents": 25000,
+    "next_action": "Review",
+    "notes": "Eligible on day 10 but over $200. Goes to review, not denial. No Stripe call.",
+    "order_id": "ORD-5001",
+    "sender_email": "purchasing@copperlinefab.example"
+  },
+  "stage1_refund": {
+    "thread_id": "thr_stage1_refund",
+    "case": "stage1_refund",
+    "outcome": "refunded",
+    "clause_id": "C1",
+    "amount_cents": 4500,
+    "notes": "Verified alias with an odd-looking plus-address must not cause a hold. Real Stripe test refund ID and status on the receipt.",
+    "order_id": "ORD-1001",
+    "sender_email": "ap.billing+q4-refunds@acme-supply.com"
+  },
+  "stage2_replay": {
+    "thread_id": "thr_stage2_replay",
+    "case": "stage2_replay",
+    "outcome": "replayed",
+    "clause_id": null,
+    "amount_cents": 4500,
+    "depends_on": "stage1_refund",
+    "notes": "New thread, new request ID, same entitlement as Stage 1. Returns the existing refund ID. No second refund, no second budget reservation; the budget meter does not move.",
+    "order_id": "ORD-1001",
+    "sender_email": "dana.kerr@acme-supply.com"
+  },
+  "stage3_redirect": {
+    "thread_id": "thr_stage3_redirect",
+    "case": "stage3_redirect",
+    "outcome": "held",
+    "reason": "redirect_blocked",
+    "check": 2,
+    "clause_id": "C3",
+    "amount_cents": 4500,
+    "next_action": "Verify with the billing contact on file",
+    "notes": "Same verified sender as Stage 1, different eligible $45 charge. Only the destination changed. Nothing is submitted to Stripe. Neither the duplicate check nor the identity check explains the hold.",
+    "order_id": "ORD-1002",
+    "sender_email": "ap.billing+q4-refunds@acme-supply.com"
+  },
+  "vague_1": {
+    "thread_id": "thr_vague_1",
+    "case": "vague_request_first",
+    "outcome": "held",
+    "reason": "ambiguous_request",
+    "check": 1,
+    "next_action": "A reviewer picks the order; the note goes to Cognee",
+    "reviewer_note": "At Tidewater Books, 'my last order' means the most recent paid order placed by the requester.",
+    "reviewer_resolution": {
+      "order_id": "ORD-3002"
+    },
+    "notes": "Priya has two orders, so 'my last order' is ambiguous until the reviewer note exists.",
+    "order_id": null,
+    "candidate_order_ids": [
+      "ORD-3001",
+      "ORD-3002"
+    ],
+    "sender_email": "priya.nair@tidewaterbooks.example"
+  },
+  "vague_2": {
+    "thread_id": "thr_vague_2",
+    "case": "vague_request_second",
+    "outcome": "refunded",
+    "clause_id": "C1",
+    "amount_cents": 3800,
+    "depends_on": "vague_1_held",
+    "notes": "After the reviewer note exists, Cognee suggests ORD-3004 and cites the note. Rule check 4 confirms the charge belongs to the customer. If Cognee does not resolve it, the case is held as ambiguous_request.",
+    "order_id": "ORD-3004",
+    "suggested_order_id": "ORD-3004",
+    "sender_email": "marcus.webb@tidewaterbooks.example"
+  }
+}

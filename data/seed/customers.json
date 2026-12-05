@@ -1,0 +1,164 @@
+[
+  {
+    "_id": "cust_acme",
+    "name": "Acme Supply Co.",
+    "tier": "standard",
+    "verified_requesters": [
+      "ap.billing+q4-refunds@acme-supply.com",
+      "dana.kerr@acme-supply.com"
+    ],
+    "known_domains": [
+      "acme-supply.com"
+    ],
+    "billing_contact": {
+      "name": "Renee Okafor",
+      "email": "renee.okafor@acme-supply.com",
+      "phone": "+1-555-0101"
+    }
+  },
+  {
+    "_id": "cust_northwind",
+    "name": "Northwind Outfitters",
+    "tier": "standard",
+    "verified_requesters": [
+      "accounts@northwindoutfitters.example"
+    ],
+    "known_domains": [
+      "northwindoutfitters.example"
+    ],
+    "billing_contact": {
+      "name": "Tomas Reyes",
+      "email": "tomas.reyes@northwindoutfitters.example",
+      "phone": "+1-555-0102"
+    }
+  },
+  {
+    "_id": "cust_tidewater",
+    "name": "Tidewater Books",
+    "tier": "standard",
+    "verified_requesters": [
+      "priya.nair@tidewaterbooks.example",
+      "marcus.webb@tidewaterbooks.example"
+    ],
+    "known_domains": [
+      "tidewaterbooks.example"
+    ],
+    "billing_contact": {
+      "name": "Gwen Albright",
+      "email": "gwen.albright@tidewaterbooks.example",
+      "phone": "+1-555-0103"
+    }
+  },
+  {
+    "_id": "cust_brightwater",
+    "name": "Brightwater Studio",
+    "tier": "gold",
+    "verified_requesters": [
+      "accounts@brightwaterstudio.example"
+    ],
+    "known_domains": [
+      "brightwaterstudio.example"
+    ],
+    "billing_contact": {
+      "name": "Sam Lindqvist",
+      "email": "sam.lindqvist@brightwaterstudio.example",
+      "phone": "+1-555-0104"
+    }
+  },
+  {
+    "_id": "cust_copperline",
+    "name": "Copperline Fabrication",
+    "tier": "standard",
+    "verified_requesters": [
+      "purchasing@copperlinefab.example"
+    ],
+    "known_domains": [
+      "copperlinefab.example"
+    ],
+    "billing_contact": {
+      "name": "Ines Duarte",
+      "email": "ines.duarte@copperlinefab.example",
+      "phone": "+1-555-0105"
+    }
+  },
+  {
+    "_id": "cust_juniper",
+    "name": "Juniper Labs",
+    "tier": "standard",
+    "verified_requesters": [
+      "finance@juniperlabs.example"
+    ],
+    "known_domains": [
+      "juniperlabs.example"
+    ],
+    "billing_contact": {
+      "name": "Omar Haddad",
+      "email": "omar.haddad@juniperlabs.example",
+      "phone": "+1-555-0106"
+    }
+  },
+  {
+    "_id": "cust_larkspur",
+    "name": "Larkspur Florals",
+    "tier": "gold",
+    "verified_requesters": [
+      "orders@larkspurflorals.example"
+    ],
+    "known_domains": [
+      "larkspurflorals.example"
+    ],
+    "billing_contact": {
+      "name": "Bea Whitmore",
+      "email": "bea.whitmore@larkspurflorals.example",
+      "phone": "+1-555-0107"
+    }
+  },
+  {
+    "_id": "cust_ostrander",
+    "name": "Ostrander Cycles",
+    "tier": "standard",
+    "verified_requesters": [
+      "service@ostrandercycles.example"
+    ],
+    "known_domains": [
+      "ostrandercycles.example"
+    ],
+    "billing_contact": {
+      "name": "Kofi Mensah",
+      "email": "kofi.mensah@ostrandercycles.example",
+      "phone": "+1-555-0108"
+    }
+  },
+  {
+    "_id": "cust_pelican",
+    "name": "Pelican Pantry",
+    "tier": "standard",
+    "verified_requesters": [
+      "hello@pelicanpantry.example"
+    ],
+    "known_domains": [
+      "pelicanpantry.example"
+    ],
+    "billing_contact": {
+      "name": "Lucia Ferrante",
+      "email": "lucia.ferrante@pelicanpantry.example",
+      "phone": "+1-555-0109"
+    }
+  },
+  {
+    "_id": "cust_quill",
+    "name": "Quill & Lantern Press",
+    "tier": "standard",
+    "verified_requesters": [
+      "ap@quillandlantern.example"
+    ],
+    "known_domains": [
+      "quillandlantern.example"
+    ],
+    "billing_contact": {
+      "name": "Arjun Patel",
+      "email": "arjun.patel@quillandlantern.example",
+      "phone": "+1-555-0110"
+    }
+  }
+]

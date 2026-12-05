@@ -1,0 +1,5 @@
+{
+  "thread_id": "thr_balance_below_full",
+  "case": "balance_below_full",
+  "raw_text": "From: finance@juniperlabs.example\nTo: refunds@fernhillgoods.example\nSubject: Refund for ORD-6001\n\nHi,\n\nPlease refund the full $120.00 for order ORD-6001. We want the whole amount back on our card.\n\nJuniper Labs finance\n"
+}

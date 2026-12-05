@@ -1,0 +1,5 @@
+{
+  "thread_id": "thr_stage1_refund",
+  "case": "stage1_refund",
+  "raw_text": "From: ap.billing+q4-refunds@acme-supply.com\nTo: refunds@fernhillgoods.example\nSubject: Refund for order ORD-1001\n\nHello,\n\nOrder ORD-1001 (the desk lamp, $45.00) arrived with a cracked base. Please refund it to the card we paid with.\n\nThanks,\nAcme Supply accounts payable\n"
+}
