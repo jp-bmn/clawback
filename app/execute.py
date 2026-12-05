@@ -10,6 +10,8 @@ reservation kept, for the reconciler to retry.
 """
 import os
 
+from pymongo import ReturnDocument
+
 from app.ledger import event
 
 try:  # stripe-python >= 8
@@ -76,9 +78,12 @@ def _fail_and_release(db, ent, refund_id):
         )
         if res.modified_count == 0:  # someone else already moved it
             return
-        db.budget_days.update_one({"_id": ent["day"]}, {"$inc": {"reserved_cents": -amount}}, session=session)
+        budget = db.budget_days.find_one_and_update(
+            {"_id": ent["day"]}, {"$inc": {"reserved_cents": -amount}},
+            return_document=ReturnDocument.AFTER, session=session,
+        )
         db.charges.update_one({"_id": ent["charge_id"]}, {"$inc": {"refunded_cents": -amount}}, session=session)
-        event(db, ent["case_id"], ent["_id"], "budget_released", {"amount_cents": amount, "day": ent["day"]}, session)
+        event(db, ent["case_id"], ent["_id"], "budget_released", {"amount_cents": amount, "day": ent["day"], "budget": budget}, session)
 
     with db.client.start_session() as session:
         session.with_transaction(txn)

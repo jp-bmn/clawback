@@ -44,6 +44,7 @@ class Receipt(BaseModel):
     stripe_status: str | None  # pending | succeeded | failed | unknown | None (no call)
     stripe_refund_id: str | None
     execution_verified: bool
+    notes: list[str]
     timeline: list[dict[str, Any]]
 
 
@@ -57,6 +58,7 @@ def _confirmed(facts: dict) -> dict:
         "customer_id": customer.get("_id"),
         "tier": customer.get("tier"),
         "billing_contact": customer.get("billing_contact"),  # stripped in judge view
+        "order_id": charge.get("order_id"),
         "charge_id": charge.get("_id"),
         "charge_amount_cents": amount,
         "refunded_cents": refunded,
@@ -69,12 +71,15 @@ def _confirmed(facts: dict) -> dict:
     return out
 
 
-def build_receipt(case: dict, events: list[dict], budget_day: dict | None = None) -> Receipt:
+def build_receipt(case: dict, events: list[dict], budget_day: dict | None = None,
+                  *, processor_events: list[dict] | None = None) -> Receipt:
     claim = case.get("claim") or {}
     decision = case.get("decision") or {}
     events = sorted(events, key=lambda e: str(e.get("at", "")))
 
     stripe_events = [e for e in events if e.get("type") in STRIPE_EVENTS]
+    if processor_events:
+        stripe_events = processor_events
     status, refund_id, verified = None, None, False
     if stripe_events:
         last = stripe_events[-1]
@@ -87,12 +92,28 @@ def build_receipt(case: dict, events: list[dict], budget_day: dict | None = None
     elif decision.get("outcome") == "refunded":
         status = "unknown"  # decided to refund but no Stripe result recorded: never invent one
 
+    if stripe_events and not refund_id:
+        refund_id = next((e["payload"]["refund_id"] for e in reversed(stripe_events)
+                          if (e.get("payload") or {}).get("refund_id")), None)
+
     if decision.get("outcome") == "replayed":
         ent = (case.get("facts") or {}).get("existing_entitlement") or {}
         status = status or ent.get("status")
         refund_id = refund_id or ent.get("stripe_refund_id")
         verified = status in ("pending", "succeeded", "failed")
+    if status is not None and not verified:
+        status = "unknown"
+    if decision.get("outcome") == "replayed" and status is None:
+        status = "unknown"
 
+    # Money events snapshot their own budget update inside the transaction.
+    for entry in reversed(events):
+        snapshot = (entry.get("payload") or {}).get("budget")
+        if snapshot and entry.get("type") in ("reserved", "budget_released"):
+            budget_day = snapshot
+            break
+    else:
+        budget_day = (case.get("facts") or {}).get("decision_budget") or budget_day
     budget = None
     if budget_day:
         reserved = int(budget_day.get("reserved_cents", 0))
@@ -127,6 +148,7 @@ def build_receipt(case: dict, events: list[dict], budget_day: dict | None = None
         stripe_status=status,
         stripe_refund_id=refund_id,
         execution_verified=verified,
+        notes=decision.get("notes") or [],
         timeline=[{"type": e.get("type"), "at": str(e.get("at", ""))} for e in events],
     )
 
