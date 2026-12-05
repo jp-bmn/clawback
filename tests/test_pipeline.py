@@ -1,5 +1,8 @@
 """Pipeline tests (Jason): stages 1-3, impersonation, vague request, Gold day 45, limits,
 reviewer powers, lost reply and intro guarantee. Real Mongo replica set, fake Stripe."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+
 import pytest
 
 from app import facts as facts_mod
@@ -250,10 +253,10 @@ def test_no_effective_policy_holds_eligible_charge(env):
 
 def test_shared_card_race_rechecks_normal_policy(env, monkeypatch):
     original = pipeline.ledger.reserve
-    def interleave(client, db, case_id, ent_id, charge_id, amount, day):
+    def interleave(client, db, case_id, ent_id, charge_id, amount, day, **kwargs):
         if ent_id == "fp_acme:intro_guarantee" and charge_id == "ch_dupe":
             assert original(client, db, "winning-case", ent_id, "ch_1", 4500, day) == "reserved"
-        return original(client, db, case_id, ent_id, charge_id, amount, day)
+        return original(client, db, case_id, ent_id, charge_id, amount, day, **kwargs)
 
     monkeypatch.setattr(pipeline.ledger, "reserve", interleave)
     case = run(env, claim("3001", sender="me@dupe.com", remedy="intro_guarantee"))
@@ -261,3 +264,92 @@ def test_shared_card_race_rechecks_normal_policy(env, monkeypatch):
     assert decision["entitlement_id"] == "ch_dupe:full" and decision["outcome"] == "refunded"
     assert "promo_already_used" in decision["notes"][0]
     assert [call["charge"] for call in env.stripe.creates] == ["ch_dupe"]
+
+
+def test_two_reviewers_picking_different_orders_refund_only_one(env, no_cognee, monkeypatch):
+    case = run(env, claim("my last order"))
+    both_read_hold = Barrier(2)
+    load = pipeline.load_facts
+
+    def synchronized_read(db, claim):
+        facts = load(db, claim)
+        both_read_hold.wait(timeout=10)
+        return facts
+
+    monkeypatch.setattr(pipeline, "load_facts", synchronized_read)
+
+    def approve(order):
+        try:
+            return pipeline.review_case(env.client, env.db, case["_id"], "approve", "reviewer",
+                                        "order confirmed", order, env.stripe)
+        except pipeline.ReviewError:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(approve, ["1042", "1043"]))
+    assert sum(result is not None for result in results) == 1
+    assert ent_count(env) == len(env.stripe.creates) == 1 and reserved(env) == 4500
+    assert env.db.events.count_documents({"case_id": case["_id"], "type": "reviewed"}) == 1
+
+
+def test_denial_closes_case_against_in_flight_approval(env, no_cognee, monkeypatch):
+    case = run(env, claim("my last order"))
+    waiting, proceed = Event(), Event()
+    load = pipeline.load_facts
+
+    def pause(db, claim):
+        waiting.set()
+        assert proceed.wait(10)
+        return load(db, claim)
+
+    monkeypatch.setattr(pipeline, "load_facts", pause)
+    args = (env.client, env.db, case["_id"])
+    with ThreadPoolExecutor(1) as pool:
+        approval = pool.submit(pipeline.review_case, *args, "approve", "a", "ok", "1042", env.stripe)
+        try:
+            assert waiting.wait(10)
+            denied = pipeline.review_case(*args, "deny", "b", "not verified")
+        finally:
+            proceed.set()
+        with pytest.raises(pipeline.ReviewError):
+            approval.result()
+    from app.receipts import build_receipt
+
+    assert build_receipt(denied, []).review_action == "deny"
+    assert "closed" in build_receipt(denied, []).next_action
+    from app.main import _queue
+
+    assert _queue(env.db, 1)[0]["review_action"] == "deny"
+    for action in ("approve", "deny"):
+        with pytest.raises(pipeline.ReviewError):
+            pipeline.review_case(*args, action, "c", "again", "1043", env.stripe)
+    assert env.db.events.count_documents({"case_id": case["_id"], "type": "reviewed"}) == 1
+    assert ent_count(env) == len(env.stripe.creates) == reserved(env) == 0
+
+
+def test_invalid_review_has_no_accepted_review_event(env, no_cognee):
+    case = run(env, claim("my last order"))
+    with pytest.raises(pipeline.ReviewError):
+        pipeline.review_case(env.client, env.db, case["_id"], "approve", "a", "order unknown")
+    assert env.db.events.count_documents({"case_id": case["_id"], "type": "reviewed"}) == 0
+    assert "review" not in env.db.cases.find_one({"_id": case["_id"]})
+
+
+def test_process_exit_at_stripe_boundary_keeps_original_decision_and_facts(env, monkeypatch):
+    from app.main import _receipt
+
+    def interrupt(*args):
+        raise SystemExit()
+
+    monkeypatch.setattr(pipeline, "execute", interrupt)
+    with pytest.raises(SystemExit):
+        run(env, claim("1042", remedy="intro_guarantee"))
+    case = env.db.cases.find_one({})
+    before = _receipt(env.db, case)
+    assert (before.stripe_status, before.clause_id, before.confirmed["order_id"]) == ("unknown", "C6", "1042")
+    assert before.amount_cents == before.budget["reserved_cents"] == 4500
+    assert not env.stripe.creates
+    pipeline.reconcile_case(env.db, case["_id"], env.stripe)
+    after = _receipt(env.db, env.db.cases.find_one({}))
+    assert after.execution_verified and after.stripe_status == "succeeded" and after.clause_id == "C6"
+    assert len(env.stripe.creates) == 1

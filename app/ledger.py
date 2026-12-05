@@ -18,16 +18,17 @@ class _Abort(Exception):
         self.result = result
 
 
-def event(db, case_id, ent_id, type_, payload, session=None):
+def event(db, case_id, ent_id, type_, payload, session=None, *, processor_revision=None):
     """Append an event. Events are insert-only: nothing in the app updates or deletes them."""
     db.events.insert_one(
         {"case_id": case_id, "entitlement_id": ent_id, "type": type_, "payload": payload,
-         "at": datetime.now(timezone.utc)},
+         "at": datetime.now(timezone.utc),
+         **({"processor_revision": processor_revision} if processor_revision is not None else {})},
         session=session,
     )
 
 
-def reserve(client, db, case_id, ent_id, charge_id, amount_cents, day) -> str:
+def reserve(client, db, case_id, ent_id, charge_id, amount_cents, day, *, save_case=None) -> str:
     """Reserve entitlement + daily budget + charge balance atomically.
 
     Returns "reserved", "replayed" (entitlement id or charge already holds an entitlement),
@@ -74,6 +75,8 @@ def reserve(client, db, case_id, ent_id, charge_id, amount_cents, day) -> str:
             ):
                 raise _Abort("charge_unverified")
             raise _Abort("balance_below_full")
+        if save_case is not None:
+            save_case(session)
         event(db, case_id, ent_id, "reserved", {"amount_cents": amount_cents, "day": day, "budget": got}, session)
 
     try:

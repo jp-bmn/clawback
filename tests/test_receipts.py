@@ -61,3 +61,11 @@ def test_legacy_replay_shows_unverified_and_omits_unrecorded_budget():
     assert r.budget is None
     assert r.notes == ["promo_already_used"]
     assert r.confirmed["order_id"] == "ORD-2000"
+
+
+def test_legacy_timeout_after_terminal_result_keeps_confirmed_state():
+    events = [{"type": "stripe_result", "at": "1", "payload": {"status": "succeeded", "refund_id": "re_old"}},
+              {"type": "stripe_unreachable", "at": "2", "payload": {"error": "TimeoutError"}}]
+    receipt = build_receipt(CASE, events)
+    assert receipt.execution_verified
+    assert (receipt.stripe_status, receipt.stripe_refund_id) == ("succeeded", "re_old")
