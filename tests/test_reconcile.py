@@ -1,8 +1,9 @@
 """reconcile(): change-stream retry of `unknown` entitlements with the same idempotency key."""
 import threading
+import time
 
 from app.execute import execute
-from app.reconcile import attempt, reconcile
+from app.reconcile import attempt, reconcile, stranded
 from helpers import FakeStripe, budget, eventually, reserved_ent, setup_roles_db, types, user_client
 
 
@@ -30,7 +31,6 @@ def test_attempt_skips_entitlements_that_are_no_longer_active(db):
 
 
 def test_reconcile_change_stream_recovers_lost_reply(db):
-    ent = reserved_ent(db)
     stripe = FakeStripe(lose_replies=1)
     stop, ready = threading.Event(), threading.Event()
     worker = threading.Thread(target=reconcile, kwargs={"db": db, "stripe_client": stripe,
@@ -38,6 +38,7 @@ def test_reconcile_change_stream_recovers_lost_reply(db):
     worker.start()
     try:
         assert ready.wait(10)
+        ent = reserved_ent(db)  # after startup, so only the change stream can pick it up
         assert execute(db, ent, stripe)["status"] == "unknown"
         for _ in range(100):
             cur = db.entitlements.find_one({"_id": ent["_id"]})
@@ -92,3 +93,48 @@ def test_reconcile_runs_as_the_app_user(db, mongo_admin):
         worker.join(10)
         app.close()
     assert db.entitlements.find_one({"_id": ent["_id"]})["status"] == "succeeded"
+
+
+def test_stranded_finds_only_old_authorized_entitlements(db):
+    reserved_ent(db, 1)
+    assert [e["_id"] for e in stranded(db)] == ["ch_1:full"]
+    assert stranded(db, older_than_s=3600) == []
+    execute(db, db.entitlements.find_one({"_id": "ch_1:full"}), FakeStripe())
+    assert stranded(db) == []  # no longer authorized
+
+
+def test_reconcile_startup_sweep_sends_a_reserved_refund_that_never_reached_stripe(db):
+    ent = reserved_ent(db)  # crash after the ledger commit: still `authorized`
+    stripe = FakeStripe()
+    stop, ready = threading.Event(), threading.Event()
+    worker = threading.Thread(target=reconcile, kwargs={"db": db, "stripe_client": stripe, "stop": stop, "ready": ready})
+    worker.start()
+    try:
+        assert ready.wait(10)
+    finally:
+        stop.set()
+        worker.join(10)
+    out = db.entitlements.find_one({"_id": ent["_id"]})
+    assert out["status"] == "succeeded" and len(stripe.by_key) == 1
+    assert [c["key"] for c in stripe.create_calls] == [ent["_id"]]
+    assert budget(db) == 4500
+    assert "reconcile_attempt" in types(db, ent["_id"])
+
+
+def test_reconcile_periodic_sweep_recovers_one_stranded_after_startup(db):
+    stripe = FakeStripe()
+    stop, ready = threading.Event(), threading.Event()
+    worker = threading.Thread(target=reconcile, kwargs={"db": db, "stripe_client": stripe, "stop": stop, "ready": ready,
+                                                       "stranded_every_s": 0.3, "stranded_after_s": 0})
+    worker.start()
+    try:
+        assert ready.wait(10)
+        ent = reserved_ent(db)  # stranded while the worker is already running
+        deadline = time.time() + 10
+        while db.entitlements.find_one({"_id": ent["_id"]})["status"] == "authorized" and time.time() < deadline:
+            time.sleep(0.2)
+    finally:
+        stop.set()
+        worker.join(10)
+    assert db.entitlements.find_one({"_id": ent["_id"]})["status"] == "succeeded"
+    assert len(stripe.by_key) == 1
