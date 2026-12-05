@@ -53,8 +53,14 @@ def _clean(doc: dict | None):
 
 def _receipt(db, case: dict):
     events = list(db.events.find({"case_id": case["_id"]}, {"_id": 0}))
-    budget = db.budget_days.find_one({"_id": merchant_day()})
-    return build_receipt(case, events, budget)
+    decision = case.get("decision") or {}
+    processor_events = None
+    if decision.get("outcome") == "replayed" and decision.get("entitlement_id"):
+        processor_events = list(db.events.find({
+            "entitlement_id": decision["entitlement_id"],
+            "type": {"$in": ["stripe_result", "stripe_unreachable"]},
+        }).sort([("at", 1), ("_id", 1)]))
+    return build_receipt(case, events, processor_events=processor_events)
 
 
 def _case_view(db, case: dict, redact: bool = False) -> dict:

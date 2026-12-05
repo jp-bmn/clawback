@@ -95,7 +95,9 @@ def test_budget_never_exceeds_cap_under_concurrency(db):
     assert results.count("reserved") == 5 and results.count("daily_budget") == 15
     assert budget(db, day) == 22_500
     assert db.entitlements.count_documents({}) == 5
-    assert db.events.count_documents({"type": "reserved"}) == 5
+    reservations = list(db.events.find({"type": "reserved"}))
+    totals = sorted(r["payload"]["budget"]["reserved_cents"] for r in reservations)
+    assert totals == [4500, 9000, 13500, 18000, 22500]
 
 
 
@@ -107,4 +109,5 @@ def test_seed_shaped_placeholder_charge_reserves(db):
     assert claim(db, 1, "placeholder_stage1_charge") == "reserved"
     ent = db.entitlements.find_one({"_id": "placeholder_stage1_charge:full"})
     assert ent["status"] == "authorized" and ent["day"] == DAY
-    assert db.events.find_one({"type": "reserved"})["payload"] == {"amount_cents": 4500, "day": DAY}
+    assert db.events.find_one({"type": "reserved"})["payload"] == {"amount_cents": 4500, "day": DAY,
+        "budget": {"_id": DAY, "reserved_cents": 4500, "cap_cents": 100000}}

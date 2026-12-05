@@ -42,3 +42,14 @@ def test_judge_view_hides_contact_and_masks_sender():
     d = judge_view(build_receipt(CASE, []))
     assert "billing_contact" not in d["confirmed"]
     assert d["said"]["sender_email"] == "a***@acme-supply.com"
+
+
+def test_legacy_replay_shows_unverified_and_omits_unrecorded_budget():
+    case = {"decision": {"outcome": "replayed", "notes": ["promo_already_used"]},
+            "facts": {"charge": {"order_id": "ORD-2000"},
+                      "existing_entitlement": {"status": "authorized"}}}
+    r = build_receipt(case, [])
+    assert r.stripe_status == "unknown" and not r.execution_verified
+    assert r.budget is None
+    assert r.notes == ["promo_already_used"]
+    assert r.confirmed["order_id"] == "ORD-2000"

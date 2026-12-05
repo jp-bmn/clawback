@@ -127,3 +127,21 @@ def test_results_use_sample_median_and_nearest_rank_p95(env, samples, middle, p9
     api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
     timing = api.get("/admin/results").json()["decision_time"]
     assert (timing["median_ms"], timing["p95_ms"]) == (middle, p95)
+
+
+def test_receipts_keep_case_budget_and_follow_reconciled_replays(env):
+    env.stripe.script = ["lose_reply"]
+    original = run(env, claim("1042"))
+    replay = run(env, claim("1042"))
+    held = run(env, claim("1044"))
+    run(env, claim("1043"))
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    judge = TestClient(create_judge_app(Deps("judge", env.client, env.db)))
+    assert judge.get("/budget/today").json()["reserved_cents"] == 9000
+    for case in (original, replay, held):
+        receipt = judge.get(f"/receipts/{case['_id']}").json()
+        assert receipt["budget"]["reserved_cents"] == 4500
+    assert api.post(f"/cases/{original['_id']}/reconcile").status_code == 200
+    recovered = judge.get(f"/receipts/{replay['_id']}").json()
+    assert recovered["stripe_status"] == "succeeded"
+    assert recovered["stripe_refund_id"] == "re_1"
