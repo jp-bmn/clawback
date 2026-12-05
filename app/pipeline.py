@@ -97,13 +97,19 @@ def suggest_for_vague_order(db, claim: Claim) -> Claim:
     return claim
 
 
-def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client, overrides):
+def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client, overrides,
+                         save_case):
     """Check 9 and the Stripe call. Returns the final decision and records a racing winner in the facts."""
     amount = decision.amount_cents
     charge = facts["charge"]
     day = merchant_day()
     ensure_budget_day(db, day, policy["limits"]["per_day_cents"])
-    result = ledger.reserve(client, db, case_id, decision.entitlement_id, charge["_id"], amount, day)
+
+    def reserve(candidate):
+        return ledger.reserve(client, db, case_id, candidate.entitlement_id, charge["_id"], amount, day,
+                              save_case=lambda session: save_case(session, facts, candidate))
+
+    result = reserve(decision)
     if result == "replayed" and decision.reason == "eligible_intro_guarantee":
         # A different charge can win the shared card key after our fact lookup.
         # Apply the ordinary policy to this charge, with a separate :full key.
@@ -113,7 +119,7 @@ def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, st
             decision = decide(claim, facts, policy, overrides)
             if decision.outcome != "refunded":
                 return decision
-            result = ledger.reserve(client, db, case_id, decision.entitlement_id, charge["_id"], amount, day)
+            result = reserve(decision)
     if result == "reserved":
         ent = db.entitlements.find_one({"_id": decision.entitlement_id})
         execute(db, ent, stripe_client)
@@ -132,7 +138,7 @@ def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, st
     return _held(policy, "balance_below_full", "C5", amount, "Review; no automatic partial refunds")
 
 
-def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset()):
+def _run(client, db, case_id, claim, policy, stripe_client, persist, overrides=frozenset()):
     facts = load_facts(db, claim)
     if policy is None:
         charge = facts.get("charge") or {}
@@ -140,20 +146,27 @@ def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset(
                          "Verify the effective merchant policy")
     else:
         decision = decide(claim, facts, policy, overrides)
-    ledger.event(db, case_id, decision.entitlement_id, "decided",
-                 {"outcome": decision.outcome, "reason": decision.reason, "stage": "rules"})
-    if decision.outcome == "refunded":
-        final = _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client, overrides)
-        if final is not decision:
+    rules_decision = decision
+
+    def save_case(session, facts, final):
+        persist(session, facts, final)
+        ledger.event(db, case_id, rules_decision.entitlement_id, "decided",
+                     {"outcome": rules_decision.outcome, "reason": rules_decision.reason, "stage": "rules"}, session)
+        if final != rules_decision:
             ledger.event(db, case_id, final.entitlement_id, "decided",
-                         {"outcome": final.outcome, "reason": final.reason, "stage": "ledger"})
-        decision = final
+                         {"outcome": final.outcome, "reason": final.reason, "stage": "ledger"}, session)
+
+    if decision.outcome == "refunded":
+        decision = _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client,
+                                        overrides, save_case)
     if decision.outcome != "refunded":
         day = merchant_day()
         budget = db.budget_days.find_one({"_id": day})
         if budget is None and policy is not None:
             budget = {"_id": day, "reserved_cents": 0, "cap_cents": policy["limits"]["per_day_cents"]}
         facts["decision_budget"] = budget
+        with client.start_session() as session:
+            session.with_transaction(lambda s: save_case(s, facts, decision))
     return facts, decision
 
 
@@ -165,13 +178,12 @@ def _fail_closed(db, case_id, policy, error: Exception):
     ledger.event(db, case_id, ent["_id"] if ent else None, "system_error",
                  {"error": type(error).__name__})
     if ent:
-        d = Decision(outcome="refunded", reason="eligible", clause_id="C1",
-                     policy_version=policy["version"], amount_cents=ent["amount_cents"],
-                     entitlement_id=ent["_id"], next_action=None, notes=["recovered_after_error"])
-    else:
-        d = _held(policy, "system_error", None, 0,
-                  "Retry the request; nothing was reserved or refunded")
-    return {}, d
+        # The original clause, amount and verified facts committed with the entitlement.
+        db.cases.update_one({"_id": case_id}, {"$addToSet": {"decision.notes": "recovered_after_error"}})
+        return
+    d = _held(policy, "system_error", None, 0, "Retry the request; nothing was reserved or refunded")
+    db.cases.update_one({"_id": case_id, "decision": None},
+                        {"$set": {"decision": d.model_dump(), "facts": {}}})
 
 
 def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe_client=None,
@@ -187,13 +199,17 @@ def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe
                          "created_at": _now()})
     ledger.event(db, case_id, None, "proposed", {"remedy": claim.remedy, "quote": claim.quote,
                                                   "channel": claim.channel})
+
+    def persist(session, facts, decision):
+        db.cases.update_one({"_id": case_id}, {"$set": {
+            "facts": storable_facts(facts), "decision": decision.model_dump(),
+            "decision_ms": round((time.perf_counter() - t0) * 1000)}}, session=session)
+
     try:
-        facts, decision = _run(client, db, case_id, claim, policy, stripe_client)
+        _run(client, db, case_id, claim, policy, stripe_client, persist)
     except Exception as e:  # fail closed: a hold, never a guess
-        facts, decision = _fail_closed(db, case_id, policy, e)
-    db.cases.update_one({"_id": case_id}, {"$set": {
-        "facts": storable_facts(facts), "decision": decision.model_dump(),
-        "decision_ms": round((time.perf_counter() - t0) * 1000)}})
+        _fail_closed(db, case_id, policy, e)
+    db.cases.update_one({"_id": case_id}, {"$set": {"decision_ms": round((time.perf_counter() - t0) * 1000)}})
     return db.cases.find_one({"_id": case_id})
 
 
@@ -207,13 +223,28 @@ def review_case(client, db, case_id: str, action: str, reviewer: str, reason: st
     if action not in ("approve", "deny"):
         raise ReviewError("action must be approve or deny")
     decision = case.get("decision") or {}
-    if action == "deny" and decision.get("outcome") in ("refunded", "replayed"):
-        raise ReviewError("a refunded case cannot be denied; the refund is already submitted")
-    ledger.event(db, case_id, decision.get("entitlement_id"), "reviewed",
-                 {"action": action, "reviewer": reviewer, "reason": reason, "order_id": order_id})
+    if (case.get("review") or {}).get("action") == "deny":
+        raise ReviewError("the reviewer already denied this case")
+    if decision.get("outcome") not in ("held", "credit_offer_pending"):
+        raise ReviewError("the case is not awaiting review")
+    if not reviewer.strip() or not reason.strip():
+        raise ReviewError("reviewer and reason are required")
+
+    review = {"action": action, "reviewer": reviewer, "reason": reason, "at": _now()}
+    selector = {"_id": case_id, "review_revision": case.get("review_revision"),
+                "decision.outcome": decision["outcome"], "review.action": {"$ne": "deny"}}
+
+    def save_review(session, fields):
+        result = db.cases.update_one(selector, {"$set": {"review": review, **fields},
+                                                "$inc": {"review_revision": 1}}, session=session)
+        if not result.matched_count:
+            raise ReviewError("another reviewer already changed this case")
+        ledger.event(db, case_id, decision.get("entitlement_id"), "reviewed",
+                     {"action": action, "reviewer": reviewer, "reason": reason, "order_id": order_id}, session)
+
     if action == "deny":
-        db.cases.update_one({"_id": case_id}, {"$set": {"review": {
-            "action": "deny", "reviewer": reviewer, "reason": reason, "at": _now()}}})
+        with client.start_session() as session:
+            session.with_transaction(lambda s: save_review(s, {}))
         return db.cases.find_one({"_id": case_id})
 
     if decision.get("outcome") != "held" or decision.get("reason") not in APPROVABLE:
@@ -224,16 +255,18 @@ def review_case(client, db, case_id: str, action: str, reviewer: str, reason: st
     # can never become cash here. Only an unclear remedy is read as the refund being approved.
     update = {"remedy": "refund"} if claim.remedy == "unclear" else {}
     if "order" in overrides:
-        if not order_id:
+        if not order_id or not order_id.strip():
             raise ReviewError("order_id is required to resolve this hold")
         update.update(order_ref=order_id, suggested_order_id=None)
     claim = claim.model_copy(update=update)
 
     policy = load_policy(db)
-    facts, new = _run(client, db, case_id, claim, policy, stripe_client, frozenset(overrides))
-    db.cases.update_one({"_id": case_id}, {"$set": {
-        "claim": claim.model_dump(), "facts": storable_facts(facts), "decision": new.model_dump(),
-        "review": {"action": "approve", "reviewer": reviewer, "reason": reason, "at": _now()}}})
+
+    def persist(session, facts, new):
+        save_review(session, {"claim": claim.model_dump(), "facts": storable_facts(facts),
+                              "decision": new.model_dump()})
+
+    facts, new = _run(client, db, case_id, claim, policy, stripe_client, persist, frozenset(overrides))
     if order_id and claim.sender_email and claim.order_ref:
         note = (f"Reviewer note on case {case_id}: when {claim.sender_email} says "
                 f"'{case['claim'].get('order_ref')}', they mean order {order_id}.")

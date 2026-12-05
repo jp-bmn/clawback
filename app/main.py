@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from app import intake, pipeline
 from app.db import ensure_budget_day, get_client, get_db, merchant_day
 from app.models import Claim
-from app.receipts import build_receipt, judge_view
+from app.receipts import STRIPE_EVENTS, build_receipt, judge_view, processor_state
 
 
 class Deps:
@@ -87,29 +87,38 @@ def _case_view(db, case: dict, redact: bool = False, admin: bool = False) -> dic
             "receipt": jsonable_encoder(judge_view(r) if redact else r.model_dump())}
 
 
-def _stripe_statuses(db, case_ids: list[str]) -> dict[str, str]:
-    """Latest Stripe result per case from the event log, same rule as receipts.build_receipt.
-    Readable by the judge user, which cannot read `entitlements`."""
-    last: dict[str, str] = {}
-    events = db.events.find({"case_id": {"$in": case_ids}, "type": {"$in": ["stripe_result", "stripe_unreachable"]}},
-                            {"_id": 0, "case_id": 1, "type": 1, "payload": 1, "at": 1}).sort("at", 1)
-    for e in events:
-        last[e["case_id"]] = (e.get("payload") or {}).get("status", "unknown") if e["type"] == "stripe_result" else "unknown"
-    return last
+def _stripe_statuses(db, cases: list[dict]) -> dict[str, str | None]:
+    # A replay has no Stripe attempts of its own. Read its original operation in the same batch.
+    entitlements = {(c.get("decision") or {}).get("entitlement_id") for c in cases}
+    entitlements.discard(None)
+    query = {"type": {"$in": STRIPE_EVENTS},
+             "$or": [{"case_id": {"$in": [c["_id"] for c in cases]}},
+                     {"entitlement_id": {"$in": list(entitlements)}}]}
+    by_case, by_entitlement = {}, {}
+    for entry in db.events.find(query):
+        by_case.setdefault(entry["case_id"], []).append(entry)
+        by_entitlement.setdefault(entry.get("entitlement_id"), []).append(entry)
+    statuses = {}
+    for case in cases:
+        decision = case.get("decision") or {}
+        events = by_case.get(case["_id"], [])
+        if decision.get("outcome") == "replayed" and decision.get("entitlement_id"):
+            events = by_entitlement.get(decision["entitlement_id"], events)
+        statuses[case["_id"]] = processor_state(case, events)[0]
+    return statuses
 
 
 def _queue_rows(db, cases: list[dict]) -> list[dict]:
     """`outcome` is the rules' decision. `stripe_status` says what Stripe actually reported, so a
     refund that failed or is unverified is not shown as simply \"refunded\"."""
-    statuses = _stripe_statuses(db, [c["_id"] for c in cases])
+    statuses = _stripe_statuses(db, cases)
     rows = []
     for c in cases:
         d = c.get("decision") or {}
         status = statuses.get(c["_id"])
-        if status is None and d.get("outcome") == "refunded":
-            status = "unknown"  # decided to refund, no Stripe result recorded: never invent one
         rows.append({"case_id": c["_id"], "request_id": c.get("request_id"), "thread_id": c.get("thread_id"),
                      "outcome": d.get("outcome"), "reason": d.get("reason"), "amount_cents": d.get("amount_cents"),
+                     "review_action": (c.get("review") or {}).get("action"),
                      "stripe_status": status, "created_at": jsonable_encoder(c.get("created_at"))})
     return rows
 

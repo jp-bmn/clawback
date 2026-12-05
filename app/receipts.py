@@ -42,6 +42,7 @@ class Receipt(BaseModel):
     policy_version: str
     amount_cents: int
     next_action: str | None
+    review_action: str | None = None
     budget: dict[str, int] | None
     stripe_status: str | None  # pending | succeeded | failed | unknown | None (no call)
     stripe_refund_id: str | None
@@ -77,40 +78,39 @@ def _confirmed(facts: dict) -> dict:
     return out
 
 
+def processor_state(case: dict, events: list[dict]) -> tuple[str | None, str | None]:
+    """Project accepted observations. A definitive result also wins in legacy logs."""
+    def order(entry):
+        return entry.get("processor_revision", -1), str(entry.get("at", "")), str(entry.get("_id", ""))
+
+    status = refund_id = None
+    for entry in sorted((e for e in events if e.get("type") in STRIPE_EVENTS), key=order):
+        payload = entry.get("payload") or {}
+        if payload.get("accepted") is False:
+            continue
+        refund_id = payload.get("refund_id") or refund_id
+        status = payload.get("status", "unknown") if entry["type"] == "stripe_result" else "unknown"
+        if status in ("failed", "succeeded"):
+            break
+    outcome = (case.get("decision") or {}).get("outcome")
+    if outcome == "replayed":
+        existing = (case.get("facts") or {}).get("existing_entitlement") or {}
+        status = status or existing.get("status")
+        refund_id = refund_id or existing.get("stripe_refund_id")
+    if status not in ("failed", "succeeded", "pending") and (status is not None or outcome in ("refunded", "replayed")):
+        status = "unknown"
+    return status, refund_id
+
+
 def build_receipt(case: dict, events: list[dict], budget_day: dict | None = None,
                   *, processor_events: list[dict] | None = None) -> Receipt:
     claim = case.get("claim") or {}
     decision = case.get("decision") or {}
     events = sorted(events, key=lambda e: str(e.get("at", "")))
 
-    stripe_events = [e for e in events if e.get("type") in STRIPE_EVENTS]
-    if processor_events:
-        stripe_events = processor_events
-    status, refund_id, verified = None, None, False
-    if stripe_events:
-        last = stripe_events[-1]
-        if last["type"] == "stripe_result":
-            p = last.get("payload") or {}
-            status, refund_id = p.get("status", "unknown"), p.get("refund_id")
-            verified = status in ("pending", "succeeded", "failed")
-        else:
-            status = "unknown"
-    elif decision.get("outcome") == "refunded":
-        status = "unknown"  # decided to refund but no Stripe result recorded: never invent one
-
-    if stripe_events and not refund_id:
-        refund_id = next((e["payload"]["refund_id"] for e in reversed(stripe_events)
-                          if (e.get("payload") or {}).get("refund_id")), None)
-
-    if decision.get("outcome") == "replayed":
-        ent = (case.get("facts") or {}).get("existing_entitlement") or {}
-        status = status or ent.get("status")
-        refund_id = refund_id or ent.get("stripe_refund_id")
-        verified = status in ("pending", "succeeded", "failed")
-    if status is not None and not verified:
-        status = "unknown"
-    if decision.get("outcome") == "replayed" and status is None:
-        status = "unknown"
+    status, refund_id = processor_state(case, processor_events or events)
+    verified = status in ("pending", "succeeded", "failed")
+    review_action = (case.get("review") or {}).get("action")
 
     # Money events snapshot their own budget update inside the transaction.
     for entry in reversed(events):
@@ -149,7 +149,9 @@ def build_receipt(case: dict, events: list[dict], budget_day: dict | None = None
         clause_id=decision.get("clause_id"),
         policy_version=decision.get("policy_version", ""),
         amount_cents=int(decision.get("amount_cents", 0)),
-        next_action=decision.get("next_action"),
+        next_action=("Reviewer denied the request. Review is closed." if review_action == "deny"
+                     else decision.get("next_action")),
+        review_action=review_action,
         budget=budget,
         stripe_status=status,
         stripe_refund_id=refund_id,

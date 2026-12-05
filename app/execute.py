@@ -66,55 +66,52 @@ def _fields(status, refund_id):
     return {"status": status, **({"stripe_refund_id": refund_id} if refund_id else {})}
 
 
-def _fail_and_release(db, ent, refund_id):
-    """One transaction: mark failed and give back the budget and the charge balance."""
+def _release(db, ent, session):
     amount = ent["amount_cents"]
-
-    def txn(session):
-        res = db.entitlements.update_one(
-            {"_id": ent["_id"], "status": {"$in": list(ACTIVE)}},
-            {"$set": _fields("failed", refund_id)},
-            session=session,
-        )
-        if res.modified_count == 0:  # someone else already moved it
-            return
-        budget = db.budget_days.find_one_and_update(
-            {"_id": ent["day"]}, {"$inc": {"reserved_cents": -amount}},
-            return_document=ReturnDocument.AFTER, session=session,
-        )
-        db.charges.update_one({"_id": ent["charge_id"]}, {"$inc": {"refunded_cents": -amount}}, session=session)
-        event(db, ent["case_id"], ent["_id"], "budget_released", {"amount_cents": amount, "day": ent["day"], "budget": budget}, session)
-
-    with db.client.start_session() as session:
-        session.with_transaction(txn)
+    budget = db.budget_days.find_one_and_update(
+        {"_id": ent["day"]}, {"$inc": {"reserved_cents": -amount}},
+        return_document=ReturnDocument.AFTER, session=session,
+    )
+    db.charges.update_one({"_id": ent["charge_id"]}, {"$inc": {"refunded_cents": -amount}}, session=session)
+    event(db, ent["case_id"], ent["_id"], "budget_released",
+          {"amount_cents": amount, "day": ent["day"], "budget": budget}, session)
 
 
 def execute(db, ent, stripe_client=None) -> dict:
-    """Submit (or re-check) the refund for `ent`; returns the entitlement as stored."""
-    cur = db.entitlements.find_one({"_id": ent["_id"]})
-    if cur is None or cur["status"] not in ACTIVE:
-        return cur if cur is not None else ent
-    case_id, ent_id = cur["case_id"], cur["_id"]
+    """Submit or retrieve once, then transact the observation with the accepted state."""
+    started = db.entitlements.find_one({"_id": ent["_id"]})
+    if started is None or started["status"] not in ACTIVE:
+        return started if started is not None else ent
 
     try:
-        refund = _call_stripe(stripe_client, cur)
+        refund = _call_stripe(stripe_client, started)
         raw, refund_id = _field(refund, "status"), _field(refund, "id")
-    except Exception as e:  # lost reply, timeout, auth, rate limit, missing key...: unverified
-        status, raw, refund_id = "unknown", None, None
-        event(db, case_id, ent_id, "stripe_unreachable", {"error": type(e).__name__})
+    except Exception as e:
+        status, refund_id = "unknown", None
+        event_type, payload = "stripe_unreachable", {"error": type(e).__name__}
     else:
         status = raw if raw in KNOWN else "unknown"
-        event(db, case_id, ent_id, "stripe_result",
-              {"status": status, "raw_status": raw, "refund_id": refund_id})
+        event_type = "stripe_result"
+        payload = {"status": status, "raw_status": raw, "refund_id": refund_id}
 
-    refund_id = refund_id or cur.get("stripe_refund_id")
-    if status == cur["status"] and refund_id == cur.get("stripe_refund_id"):
-        return cur  # nothing new: do not rewrite the document (would re-trigger the change stream)
-    if status == "failed":
-        _fail_and_release(db, cur, refund_id)
-    else:
-        db.entitlements.update_one(
-            {"_id": ent_id, "status": {"$in": list(ACTIVE)}},
-            {"$set": _fields(status, refund_id)},
-        )
-    return db.entitlements.find_one({"_id": ent_id})
+    def record(session):
+        current = db.entitlements.find_one({"_id": ent["_id"]}, session=session)
+        revision = current.get("processor_revision", 0)
+        stale = revision != started.get("processor_revision", 0)
+        # A terminal observation supersedes concurrent nonterminal replies. Once a
+        # terminal state commits, later observations are recorded only for the audit.
+        accepted = current["status"] in ACTIVE and (not stale or status in ("failed", "succeeded"))
+        fields = _fields(status, refund_id or current.get("stripe_refund_id"))
+        changed = accepted and any(current.get(key) != value for key, value in fields.items())
+        if changed:
+            revision += 1
+            db.entitlements.update_one({"_id": ent["_id"]},
+                                       {"$set": {**fields, "processor_revision": revision}}, session=session)
+        event(db, current["case_id"], current["_id"], event_type,
+              payload if accepted else {**payload, "accepted": False}, session, processor_revision=revision)
+        if changed and status == "failed":
+            _release(db, current, session)
+
+    with db.client.start_session() as session:
+        session.with_transaction(record)
+    return db.entitlements.find_one({"_id": ent["_id"]})

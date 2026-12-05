@@ -168,3 +168,40 @@ def test_concurrent_execute_makes_one_refund_and_releases_once(db):
         assert {c["key"] for c in stripe.create_calls} == {ent["_id"]}
         assert budget(db) == expected_budget
         assert db.events.count_documents({"type": "budget_released"}) == (status == "failed")
+
+
+@pytest.mark.parametrize("terminal", ["succeeded", "failed"])
+def test_late_timeout_preserves_terminal_state_for_original_and_replay(db, terminal):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.main import _receipt, _queue_rows
+
+    ent = reserved_ent(db)
+    waiting, proceed = Event(), Event()
+
+    class Delayed:
+        class Refund:
+            @staticmethod
+            def create(**kwargs):
+                waiting.set()
+                assert proceed.wait(10)
+                raise TimeoutError()
+
+    with ThreadPoolExecutor(1) as pool:
+        late = pool.submit(execute, db, ent, Delayed)
+        try:
+            assert waiting.wait(10)
+            assert execute(db, ent, FakeStripe(status=terminal))["status"] == terminal
+        finally:
+            proceed.set()
+        assert late.result()["status"] == terminal
+
+    assert db.events.find_one({"type": "stripe_unreachable"})["payload"]["accepted"] is False
+    assert budget(db) == (0 if terminal == "failed" else 4500)
+    cases = [{"_id": cid, "decision": {"entitlement_id": ent["_id"], "outcome": outcome}}
+             for cid, outcome in ((ent["case_id"], "refunded"), ("other", "replayed"))]
+    assert [row["stripe_status"] for row in _queue_rows(db, cases)] == [terminal, terminal]
+    for case in cases:
+        receipt = _receipt(db, case)
+        assert (receipt.stripe_status, receipt.stripe_refund_id) == (terminal, "re_1")
