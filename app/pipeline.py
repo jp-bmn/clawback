@@ -47,6 +47,22 @@ def load_policy(db) -> dict:
     return db.policies.find_one(sort=[("effective_from", -1)], projection={"_id": 0}) or DEFAULT_POLICY
 
 
+# What a stored case keeps of the customer and charge. The judge database user can read `cases`,
+# so private fields (billing contact, verified requesters, card fingerprint, requester email)
+# never go in; the admin read path re-attaches the billing contact from `customers`.
+_STORED_CUSTOMER = ("_id", "name", "tier")
+_STORED_CHARGE = ("_id", "order_id", "customer_id", "amount_cents", "refunded_cents", "disputed", "paid_at")
+
+
+def storable_facts(facts: dict) -> dict:
+    out = dict(facts)
+    if out.get("customer"):
+        out["customer"] = {k: out["customer"][k] for k in _STORED_CUSTOMER if k in out["customer"]}
+    if out.get("charge"):
+        out["charge"] = {k: out["charge"][k] for k in _STORED_CHARGE if k in out["charge"]}
+    return out
+
+
 def _held(policy: dict, reason: str, clause: str | None, amount: int, next_action: str) -> Decision:
     return Decision(outcome="held", reason=reason, clause_id=clause, policy_version=policy["version"],
                     amount_cents=amount, entitlement_id=None, next_action=next_action)
@@ -145,7 +161,7 @@ def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe
     except Exception as e:  # fail closed: a hold, never a guess
         facts, decision = _fail_closed(db, case_id, policy, e)
     db.cases.update_one({"_id": case_id}, {"$set": {
-        "facts": facts, "decision": decision.model_dump(),
+        "facts": storable_facts(facts), "decision": decision.model_dump(),
         "decision_ms": round((time.perf_counter() - t0) * 1000)}})
     return db.cases.find_one({"_id": case_id})
 
@@ -185,7 +201,7 @@ def review_case(client, db, case_id: str, action: str, reviewer: str, reason: st
     policy = load_policy(db)
     facts, new = _run(client, db, case_id, claim, policy, stripe_client, frozenset(overrides))
     db.cases.update_one({"_id": case_id}, {"$set": {
-        "claim": claim.model_dump(), "facts": facts, "decision": new.model_dump(),
+        "claim": claim.model_dump(), "facts": storable_facts(facts), "decision": new.model_dump(),
         "review": {"action": "approve", "reviewer": reviewer, "reason": reason, "at": _now()}}})
     if order_id and claim.sender_email and claim.order_ref:
         note = (f"Reviewer note on case {case_id}: when {claim.sender_email} says "
