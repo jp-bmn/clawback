@@ -241,13 +241,13 @@ def test_credit_remedy_outside_window_non_gold_no_cash():
 # 7
 def test_balance_below_full():
     d = run(f=facts(refunded=1))
-    assert (d.outcome, d.reason, d.clause_id) == ("held", "balance_below_full", "C6")
+    assert (d.outcome, d.reason, d.clause_id) == ("held", "balance_below_full", "C5")
     assert d.next_action == "Review; no automatic partial refunds"
 
 
 def test_partial_amount_not_automatic():
     d = run(claim(amount_cents=2_000))
-    assert (d.outcome, d.reason, d.clause_id) == ("held", "partial_not_automatic", "C6")
+    assert (d.outcome, d.reason, d.clause_id) == ("held", "partial_not_automatic", "C5")
 
 
 def test_matching_amount_ok():
@@ -260,6 +260,15 @@ def test_cap_boundary():
     d = run(f=facts(amount=20_001))
     assert (d.outcome, d.reason, d.clause_id) == ("held", "over_per_refund_limit", "C4")
     assert d.next_action == "Review"
+
+
+def test_every_clause_cited_exists_in_the_policy():
+    known = {c["id"] for c in DEFAULT_POLICY["clauses"]}
+    cases = [run(), run(f=facts(refunded=1)), run(claim(amount_cents=2_000)), run(f=facts(amount=20_001)),
+             run(claim(new_destination_requested=True)), run(f=facts(days=45)),
+             run(f=facts(days=45, tier="gold"))]
+    cited = {d.clause_id for d in cases if d.clause_id}
+    assert cited and cited <= known, cited - known
 
 
 # overrides
