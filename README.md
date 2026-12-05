@@ -65,10 +65,10 @@ Checks 1–8 run purely in `app/rules.py`; check 9 runs in the `app/ledger.py` t
 - **Python 3.12+** (code uses Python 3.10+ union type syntax `X | Y`)
 - **MongoDB Atlas free (M0) or dedicated cluster** — do **not** use a Flex cluster (Flex does not support change streams)
 - **Gemini API key** (`GEMINI_API_KEY`)
-- **Cognee LLM API key** (`LLM_API_KEY`; verify with `python scripts/check_cognee.py`)
+- **Cognee LLM API key** (`LLM_API_KEY`; verify with `python -m scripts.check_cognee`)
 - **Stripe test-mode account** (`sk_test_...` or `rk_test_...` only)
 - **Coder workspace** (optional, for cloud dev and sharing the read-only judge port)
-- **Local MongoDB replica set** for running `pytest` locally (`bash scripts/local_mongo.sh` or `atlas local setup myDeployment --mdbVersion 8.0 --port 27017 --connectWith connectionString`)
+- **Authenticated local MongoDB replica set** for running the complete test suite, including database role checks. The basic replica set started by `scripts/local_mongo.sh` supports transaction tests but does not enforce user privileges.
 
 ## Setup
 
@@ -97,8 +97,11 @@ Fill in `.env` (never commit `.env`; in Coder, store these in Secrets). **Test k
 | `GEMINI_MODEL` | Gemini model ID (default: `gemini-2.5-flash`) | `gemini-2.5-flash` |
 | `LLM_API_KEY` | LLM key used by Cognee | `<llm-key-for-cognee>` |
 | `COGNEE_ENABLED` | Set `1` to enable Cognee, `0` to fall back to `ambiguous_request` | `1` |
-| `COGNEE_TIMEOUT_S` | Timeout in seconds for Cognee calls (default: `8`) | `8` |
+| `COGNEE_TIMEOUT_S` | Timeout in seconds for Cognee recall | `8` |
+| `COGNEE_WRITE_TIMEOUT_S` | Timeout in seconds for storing reviewer notes. | `60` |
 | `STRIPE_SECRET_KEY` | Stripe test-mode secret key (`sk_test_...` or `rk_test_...` only) | `sk_test_<...>` |
+| `ADMIN_TOKEN` | Shared secret on the private API and private admin UI proxy. The proxy supplies it to the API server-side. | `<private-token>` |
+| `ADMIN_AUTH_REQUIRED` | Require a token even if the private API starts with an empty `ADMIN_TOKEN`. | `1` |
 | `MERCHANT_TZ` | Merchant timezone for daily budget rollover (default: `America/New_York`) | `America/New_York` |
 
 ## Database setup
@@ -113,7 +116,8 @@ Fill in `.env` (never commit `.env`; in Coder, store these in Secrets). **Test k
      python -m app.db --schema-only
      ```
      Configure the runtime users in Coder Secrets. The workspace owner imports the secrets and restarts the workspace. Keep the bootstrap URI out of runtime services.
-2. **Verify database, validators, roles, change stream, and optional Stripe refund probe:**
+2. If a previous version wrote cases, deploy the new private writer and run `python -m app.sanitize_cases` with the app credential before enabling judge reads. This removes private billing fields from historical customer and charge snapshots.
+3. **Verify database, validators, roles, change stream, and optional Stripe refund probe:**
    ```bash
    python -m app.setup_check
    ```
@@ -163,7 +167,7 @@ python -m web.serve --mode admin
 
 ## Run the demo
 
-Open the private reviewer UI at `http://127.0.0.1:8001/ui/admin/` (which loads seeded threads from `/demo/threads`) and the read-only judge view at `http://127.0.0.1:8080/ui/judge/` side by side, or submit threads directly to port `8000`:
+Open the private reviewer UI at `http://127.0.0.1:8001/ui/admin/` (which loads seeded threads from `/demo/threads`) and the read-only judge view at `http://127.0.0.1:8080/ui/judge/` side by side, or submit threads directly to port `8000` with an `Authorization: Bearer <ADMIN_TOKEN>` header when admin authentication is enabled:
 
 1. **Stage 1 — Refund (`data/seed/threads/stage1_refund.json`):** Submit the verified alias \$45 day-12 request via `POST http://127.0.0.1:8000/threads` (or click it in the admin UI). Receipt shows `outcome: refunded`, policy clause `C1`, remaining budget reduced by \$45, and a real Stripe test refund ID (`re_...`) with status `succeeded` or `pending`.
 2. **Stage 2 — Replay (`data/seed/threads/stage2_replay.json`):** Submit the second thread referencing the same charge. Receipt shows `outcome: replayed` with the original Stripe refund ID, no second Stripe call, and an unchanged daily budget meter.
@@ -174,10 +178,10 @@ Open the private reviewer UI at `http://127.0.0.1:8001/ui/admin/` (which loads s
 ## Tests
 
 ```bash
-# Start a local single-node MongoDB replica set (for transactions & change streams)
-bash scripts/local_mongo.sh
-export MONGO_TEST_URI="mongodb://localhost:27017/?replicaSet=rs0&directConnection=true"
-export MONGODB_TEST_URI="mongodb://dev:devpass@127.0.0.1:27017/?authSource=admin&replicaSet=rs0"
+# Use an authenticated disposable replica set. Its test user must be able
+# to create and drop databases, custom roles and database users.
+export MONGODB_TEST_URI='mongodb://<test-admin>:<password>@<host>:<port>/?authSource=admin&replicaSet=rs0'
+export MONGO_TEST_URI="$MONGODB_TEST_URI"
 
 # Run the full suite
 python -m pytest -v
@@ -189,18 +193,25 @@ python -m pytest tests/test_db_schema.py tests/test_db_roles.py     # $jsonSchem
 python -m pytest tests/test_seed_acceptance.py tests/test_api.py tests/test_web_serve.py  # end-to-end demo threads, FastAPI routes, judge proxy
 ```
 
-### Verified test run (`2026-12-05 15:24 ET`)
+### Verified test run (December 5, 2026)
 
-Run against local Atlas MongoDB 8.0.38 (`mongodb://127.0.0.1:27017/?directConnection=true`, default unauthenticated local setup) using `.venv/bin/python` (Python 3.12.13, `pytest` 9.2.0):
-
-- **Full suite (`python -m pytest -q`):** **346 passed, 2 xfailed, 5 failed, 4 errors** (62.98s)
-  - All 346 core unit, rules, facts, intake, receipts, schema-validator, ledger-transaction, Stripe-execution, pipeline, seed-acceptance, stripe-charges, and web-serve tests passed.
-  - All 5 failures and 4 setup errors occurred in DB user/role tests (`test_db_roles.py`, `test_setup_check.py`, `test_reconcile.py::test_reconcile_runs_as_the_app_user`, `test_api.py::test_judge_app_works_with_the_real_read_only_user`) because `tests/helpers.py:user_client` requires an auth-enabled MongoDB URI containing `user:pass@`.
-- **Seed dry-run (`python data/seed/load.py --dry-run`):** Passed (no database required).
+All **445 tests passed in 134.36 seconds** on the tree merged as `fe4650e` using Python 3.12.16, pytest 9.2.0, and an authenticated local MongoDB 8.3.3 replica set. One dependency warned about Starlette TestClient’s use of httpx. A separate run on a fresh authenticated local replica set inside Coder passed all 445 tests in 115.46 seconds with 13 warnings. The suite exercises the database roles, transaction races, missing charge state and all three demo stages. External payment and model responses in these tests use fixtures. The seed loader also passed `python data/seed/load.py --dry-run`.
 
 ## Results
 
-Not yet measured. (Live demo case counts, actual Stripe statuses, and measured decision times from `GET /admin/results` will be recorded after the end-to-end demo run.)
+Coder rehearsal on December 5, 2026 at 15:52 ET in workspace `jp-bmn/clawback`, commit `1ebdfab`. Gemini interpreted the seeded threads, Stripe processed one test refund, and an authenticated local MongoDB replica set held the ledger.
+
+| Stage | Decision | Processor evidence | Decision time | Budget reserved / remaining |
+| --- | --- | --- | ---: | --- |
+| 1 · Refund | Refunded | Stripe returned `succeeded` | 2,038 ms | $45 / $955 |
+| 2 · Replay | Replayed | Same refund ID as stage 1 | 861 ms | $45 / $955 |
+| 3 · Redirect | Held under `redirect_blocked`, clause C3 | No Stripe result | 705 ms | $45 / $955 |
+
+Three cases produced one refund, one replay and one hold. Median decision time was 861 ms, p95 was 2,038 ms, and all three decisions completed within ten seconds. Atlas connection and role probes succeeded, but hosted validators for fractional amounts were missing. The rehearsal used the local replica-set fallback.
+
+A separate Coder HTTP API run on commit `5da6347` used a fresh authenticated local replica set, live Gemini, Cognee with Gemini embeddings, and Stripe test mode. The first “my last order” request was held as `ambiguous_request` in 1,409 ms with no reservation. Cognee stored the reviewer note in 19,714 ms. The second request cited the first case and identified `ORD-3004` in a 2,795 ms decision. One $38 Stripe test refund succeeded, leaving $962 in that run’s daily budget.
+
+To repeat the isolated memory check, configure generation and embedding credentials as shown in `scripts/check_cognee.py` and run `python -m scripts.check_cognee`. Notes now belong to the customer’s dataset. Re-record an older unscoped note under its customer before expecting a source citation.
 
 ## Safety boundaries
 
@@ -229,7 +240,7 @@ app/
   facts.py           Merchant record lookup, existing entitlement lookup, and domain evidence
   intake.py          Thread redaction and Gemini structured Claim extraction
   ledger.py          Single-transaction entitlement + daily budget reservation and event writer
-  main.py            FastAPI private API (port 8000) and read-only judge API (port 8080)
+  main.py            Private API on 8000 and read-only judge upstream on 8081
   memory.py          Cognee remember/recall integration for vague order suggestions
   models.py          Pydantic contracts (Claim, DomainEvidence, Decision)
   pipeline.py        End-to-end claim processing, review, feedback, reconcile, and results summary
