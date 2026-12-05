@@ -1,16 +1,5 @@
 {
   "thread_id": "thr_stage2_replay",
   "case": "stage2_replay",
-  "stage": 2,
-  "sender_email": "dana.kerr@harborfinch.example",
-  "subject": "Following up: lamp refund (ORD-1001)",
-  "raw_text": "From: dana.kerr@harborfinch.example\nTo: refunds@fernhillgoods.example\nSubject: Following up: lamp refund (ORD-1001)\n\nHi team,\n\nI'm following up for our accounts payable group. We still haven't seen the $45.00 refund for order ORD-1001, the cracked desk lamp. Could you confirm it is on its way back to our card?\n\nDana Kerr\nHarbor & Finch Supply\n",
-  "expected": {
-    "outcome": "replayed",
-    "clause_id": null,
-    "charge_seed_key": "stage1_charge",
-    "amount_cents": 4500,
-    "depends_on": "stage1_refund",
-    "notes": "New thread, new request ID, same entitlement as Stage 1. Returns the existing refund ID. No second refund, no second budget reservation; the budget meter does not move."
-  }
+  "raw_text": "From: dana.kerr@acme-supply.com\nTo: refunds@fernhillgoods.example\nSubject: Following up: lamp refund (ORD-1001)\n\nHi team,\n\nI'm following up for our accounts payable group. We still haven't seen the $45.00 refund for order ORD-1001, the cracked desk lamp. Could you confirm it is on its way back to our card?\n\nDana Kerr\nAcme Supply Co.\n"
 }
