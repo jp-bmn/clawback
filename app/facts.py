@@ -1,10 +1,143 @@
 """Facts: load merchant records for a claim. Owner: Jason.
 
 See docs/PRD.md: Components (facts.py), Request lifecycle step 2, Authorization check 3.
-Returns the facts dict described in app/receipts.py: verified_requester, customer, charge,
-existing_entitlement, and DomainEvidence for an unverified sender (lookup_ok=False on failure).
+Returns the facts dict documented in app/models.py. Domain lookup problems never raise:
+registered_days_ago=None and lookup_ok=False.
 """
+import re
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from app.models import DomainEvidence
+
+NY = ZoneInfo("America/New_York")
+_TOKEN = re.compile(r"[A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]*")
 
 
-def load_facts(db, claim):
-    raise NotImplementedError("Jason: see docs/PRD.md, Components")
+def _tokens(ref: str | None) -> list[str]:
+    return _TOKEN.findall(ref or "")
+
+
+def _find_charge(db, ref: str | None):
+    """Match digit-bearing tokens (and the raw string) against order_id and Stripe charge id."""
+    if not ref:
+        return None
+    for cand in dict.fromkeys([*_tokens(ref), ref.strip()]):
+        exact = {"$regex": f"^{re.escape(cand)}$", "$options": "i"}
+        charge = db.charges.find_one({"$or": [{"order_id": exact}, {"_id": exact}]})
+        if charge:
+            return charge
+    return None
+
+
+def _as_utc(value) -> datetime:
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def levenshtein(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _default_lookup(db, domain: str, now: datetime) -> int | None:
+    """Days since registration: `domain_fixtures` collection first, else live RDAP."""
+    fixture = db.domain_fixtures.find_one({"_id": domain})
+    if fixture is not None:
+        return fixture.get("registered_days_ago")
+    import httpx
+
+    resp = httpx.get(f"https://rdap.org/domain/{domain}", timeout=3.0, follow_redirects=True)
+    resp.raise_for_status()
+    for event in resp.json().get("events", []):
+        if event.get("eventAction") == "registration":
+            registered = _as_utc(event["eventDate"])
+            return max(0, (now - registered).days)
+    return None
+
+
+def _domain_evidence(db, sender_email: str, now: datetime, domain_lookup) -> dict:
+    domain = sender_email.rsplit("@", 1)[-1].strip().lower()
+    closest, best = None, None
+    for cust in db.customers.find({}, {"known_domains": 1}):
+        for known in cust.get("known_domains") or []:
+            d = levenshtein(domain, known.lower())
+            if d >= 1 and (best is None or d < best):
+                closest, best = known, d
+    days, ok = None, False
+    try:
+        lookup = domain_lookup or (lambda dom: _default_lookup(db, dom, now))
+        value = lookup(domain)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            days, ok = int(value), True
+    except Exception:
+        pass
+    return DomainEvidence(
+        sender_domain=domain,
+        closest_known_domain=closest,
+        edit_distance=best,
+        registered_days_ago=days,
+        lookup_ok=ok,
+    ).model_dump()
+
+
+def load_facts(db, claim, now: datetime | None = None, domain_lookup=None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(NY).date()
+
+    charge, resolution = _find_charge(db, claim.order_ref), "direct"
+    if not charge:
+        charge = _find_charge(db, claim.suggested_order_id)
+        resolution = "suggested" if claim.suggested_order_id else "none"
+    owner_id = charge["customer_id"] if charge else None
+
+    # Requester: an account this sender / portal session is verified for.
+    if claim.channel == "portal":
+        accounts = list(db.customers.find({"_id": claim.customer_id})) if claim.customer_id else []
+    elif claim.sender_email:
+        email = re.escape(claim.sender_email.strip().lower())
+        accounts = list(
+            db.customers.find({"verified_requesters": {"$regex": f"^{email}$", "$options": "i"}})
+        )
+    else:
+        accounts = []
+    requester = next((a for a in accounts if a["_id"] == owner_id), accounts[0] if accounts else None)
+    verified = requester is not None and (charge is None or owner_id == requester["_id"])
+
+    if charge:
+        customer = db.customers.find_one({"_id": owner_id})
+    else:
+        customer = requester
+
+    days = None
+    if charge and charge.get("paid_at"):
+        days = (today - _as_utc(charge["paid_at"]).astimezone(NY).date()).days
+
+    existing = db.entitlements.find_one({"charge_id": charge["_id"]}) if charge else None
+    fingerprint = (customer or {}).get("card_fingerprint")
+    intro = (
+        db.entitlements.find_one({"_id": f"{fingerprint}:intro_guarantee"}) if fingerprint else None
+    )
+
+    evidence = None
+    if not verified and claim.channel == "email" and claim.sender_email:
+        evidence = _domain_evidence(db, claim.sender_email, now, domain_lookup)
+
+    return {
+        "today": today.isoformat(),
+        "verified_requester": verified,
+        "requester_customer_id": requester["_id"] if requester else None,
+        "customer": customer,
+        "charge": charge,
+        "order_resolution": resolution,
+        "days_since_payment": days,
+        "existing_entitlement": existing,
+        "intro_entitlement": intro,
+        "domain_evidence": evidence,
+    }
