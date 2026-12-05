@@ -379,3 +379,9 @@ def test_only_confirmed_note_writes_can_be_cited(env, monkeypatch):
         "sent_to_cognee": True, "text": "'my last order' means the most recent paid order placed by the requester."})
     run(env, claim("my last order"))
     assert seen[-1] == {case_id: "1043"}
+
+
+def test_two_identifiers_for_same_purchase_resolve_to_one_charge(env):
+    case = run(env, claim("order 1042 (charge ch_1)"))
+    assert case["decision"]["outcome"] == "refunded"
+    assert len(env.stripe.creates) == 1 and env.stripe.creates[0]["charge"] == "ch_1"
