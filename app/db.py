@@ -26,6 +26,7 @@ from pymongo.database import Database
 from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure
 
 from app.policy import DEFAULT_POLICY
+from app.settings import load_settings
 
 _ROLE_ENV = {"app": "MONGODB_URI_APP", "judge": "MONGODB_URI_JUDGE"}
 MERCHANT_TZ = ZoneInfo("America/New_York")
@@ -44,7 +45,7 @@ def get_client(role: str = "app") -> MongoClient:
     """Client for the app or judge database user. No fallback: missing env is an error."""
     if role not in _ROLE_ENV:
         raise ValueError(f"unknown role {role!r}; expected one of {sorted(_ROLE_ENV)}")
-    load_dotenv()
+    load_settings(_ROLE_ENV[role], "MONGODB_DB")
     uri = os.environ.get(_ROLE_ENV[role])
     if not uri:
         raise RuntimeError(f"{_ROLE_ENV[role]} is not set")
@@ -104,6 +105,9 @@ def ensure_schema(db: Database) -> None:
     db.charges.create_index([("order_id", ASCENDING)], unique=True,
                             partialFilterExpression={"order_id": {"$type": "string"}}, name="order_id_unique")
     db.entitlements.create_index([("charge_id", ASCENDING)], unique=True, name="charge_id_unique")
+    db.cases.create_index([("created_at", -1)], name="queue_created_at")
+    db.entitlements.create_index([("status", 1), ("reserved_at", 1)], name="reservation_age")
+    db.entitlements.create_index([("status", 1), ("last_pending_check", 1)], name="pending_age")
     db.events.create_index([("case_id", ASCENDING)], name="events_case_id")
     db.events.create_index([("entitlement_id", ASCENDING)], name="events_entitlement_id")
     db.cases.create_index([("request_id", ASCENDING)], unique=True, sparse=True, name="request_id_unique")

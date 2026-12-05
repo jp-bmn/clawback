@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
-from app import intake, pipeline
+from app.settings import PRIVATE_API_SETTINGS, load_settings
 from app.db import ensure_budget_day, get_client, get_db, merchant_day
 from app.models import Claim
 from app.receipts import build_receipt, judge_view
@@ -98,6 +98,12 @@ def _stripe_statuses(db, case_ids: list[str]) -> dict[str, str]:
     return last
 
 
+def _queue(db, limit):
+    fields = {"request_id": 1, "thread_id": 1, "decision": 1, "created_at": 1}
+    cases = db.cases.find({}, fields).sort("created_at", -1).limit(max(1, min(limit, 500)))
+    return _queue_rows(db, list(cases))
+
+
 def _queue_rows(db, cases: list[dict]) -> list[dict]:
     """`outcome` is the rules' decision. `stripe_status` says what Stripe actually reported, so a
     refund that failed or is unverified is not shown as simply \"refunded\"."""
@@ -157,7 +163,11 @@ class FeedbackIn(BaseModel):
 
 
 def create_app(deps: Deps | None = None) -> FastAPI:
-    deps = deps or Deps("app")
+    if deps is None:
+        load_settings(*PRIVATE_API_SETTINGS)
+        deps = Deps("app")
+    from app import intake, pipeline
+
     api = FastAPI(title="Clawback (private API)")
 
     def require_admin(authorization: str | None = Header(None), x_admin_token: str | None = Header(None)):
@@ -240,7 +250,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     @api.get("/admin/queue", dependencies=admin)
     def admin_queue(limit: int = 100):
-        return _queue_rows(deps.db, list(deps.db.cases.find().sort("created_at", -1).limit(max(1, min(limit, 500)))))
+        return _queue(deps.db, limit)
 
     @api.get("/admin/receipts/{case_id}", dependencies=admin)
     def admin_receipt(case_id: str):
@@ -291,7 +301,9 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
 def create_judge_app(deps: Deps | None = None) -> FastAPI:
     """Read-only. GET routes only, and the database user cannot write even if one were added."""
-    deps = deps or Deps("judge")
+    if deps is None:
+        load_settings("MONGODB_URI_JUDGE", "MONGODB_DB")
+        deps = Deps("judge")
     api = FastAPI(title="Clawback (judge view)")
 
     @api.get("/health")
@@ -300,7 +312,7 @@ def create_judge_app(deps: Deps | None = None) -> FastAPI:
 
     @api.get("/queue")
     def queue(limit: int = 100):
-        return _queue_rows(deps.db, list(deps.db.cases.find().sort("created_at", -1).limit(max(1, min(limit, 500)))))
+        return _queue(deps.db, limit)
 
     @api.get("/receipts/{case_id}")
     def receipt(case_id: str):
@@ -316,5 +328,10 @@ def create_judge_app(deps: Deps | None = None) -> FastAPI:
     return api
 
 
-app = create_app()
-judge_app = create_judge_app()
+def __getattr__(name):
+    # Uvicorn imports one ASGI target. Initialize only that service's configuration.
+    if name not in ("app", "judge_app"):
+        raise AttributeError(name)
+    application = create_app() if name == "app" else create_judge_app()
+    globals()[name] = application
+    return application

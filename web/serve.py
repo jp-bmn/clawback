@@ -27,6 +27,8 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.settings import load_settings
+
 ROOT = Path(__file__).resolve().parent
 THREADS_DIR = ROOT.parent / "data" / "seed" / "threads"
 
@@ -43,7 +45,8 @@ def create_app(mode: str, upstream: str | None = None, transport: httpx.AsyncBas
     if mode not in DEFAULTS:
         raise ValueError("mode must be 'judge' or 'admin'")
     base = (upstream or DEFAULTS[mode][0]).rstrip("/")
-    if admin_token is None:
+    if mode == "admin" and admin_token is None:
+        load_settings("ADMIN_TOKEN")
         admin_token = os.environ.get("ADMIN_TOKEN", "")
     admin_token = admin_token.strip() if mode == "admin" else ""
     app = FastAPI(title=f"Clawback web ({mode})")
