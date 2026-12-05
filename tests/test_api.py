@@ -205,3 +205,15 @@ def test_portal_verifies_destination_before_reservation(env, output, reason):
                         "message": "Send the refund to another bank."})
     assert response.json()["receipt"]["reason"] == reason
     assert not env.stripe.creates and env.db.entitlements.count_documents({}) == 0
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_replay_exposes_original_case_to_private_and_judge_views(env, legacy):
+    original = run(env, claim("1042"))
+    replay = run(env, claim("1042"))
+    if legacy:
+        env.db.cases.update_one({"_id": replay["_id"]},
+                                {"$unset": {"facts.existing_entitlement.case_id": ""}})
+    judge = TestClient(create_judge_app(Deps("judge", env.client, env.db)))
+    admin = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    assert judge.get(f"/receipts/{replay['_id']}").json()["original_case_id"] == original["_id"]
+    assert admin.get(f"/admin/receipts/{replay['_id']}").json()["receipt"]["original_case_id"] == original["_id"]
