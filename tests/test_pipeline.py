@@ -240,3 +240,24 @@ def test_manual_reconcile_also_completes_an_authorized_entitlement(env, monkeypa
     pipeline.reconcile_case(env.db, case["_id"], env.stripe)
     assert env.db.entitlements.find_one({"_id": "ch_1:full"})["status"] == "succeeded"
     assert len(env.stripe.creates) == 1
+
+def test_no_effective_policy_holds_eligible_charge(env):
+    env.db.policies.update_many({}, {"$set": {"effective_from": "2999-01-01"}})
+    case = run(env, claim("1042"))
+    assert case["decision"]["outcome"] == "held"
+    assert case["decision"]["reason"] == "policy_unavailable"
+    assert env.db.entitlements.count_documents({}) == 0 and not env.stripe.creates
+
+def test_shared_card_race_rechecks_normal_policy(env, monkeypatch):
+    original = pipeline.ledger.reserve
+    def interleave(client, db, case_id, ent_id, charge_id, amount, day):
+        if ent_id == "fp_acme:intro_guarantee" and charge_id == "ch_dupe":
+            assert original(client, db, "winning-case", ent_id, "ch_1", 4500, day) == "reserved"
+        return original(client, db, case_id, ent_id, charge_id, amount, day)
+
+    monkeypatch.setattr(pipeline.ledger, "reserve", interleave)
+    case = run(env, claim("3001", sender="me@dupe.com", remedy="intro_guarantee"))
+    decision = case["decision"]
+    assert decision["entitlement_id"] == "ch_dupe:full" and decision["outcome"] == "refunded"
+    assert "promo_already_used" in decision["notes"][0]
+    assert [call["charge"] for call in env.stripe.creates] == ["ch_dupe"]

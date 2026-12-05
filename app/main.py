@@ -204,9 +204,19 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         if not deps.db.customers.find_one({"_id": body.customer_id}, {"_id": 1}):
             raise HTTPException(404, "unknown customer")
         t0 = time.perf_counter()
-        claim = Claim(request_id=uuid.uuid4().hex, thread_id=f"portal-{uuid.uuid4().hex[:8]}",
+        thread_id = f"portal-{uuid.uuid4().hex[:8]}"
+        remedy, redirect, quote = body.remedy, False, ""
+        if body.message.strip():
+            # The session and form identify the account, order and remedy. Interpret
+            # free text only to detect a destination change, and hold on an outage.
+            result = intake.extract(thread_id, body.message, deps.llm)
+            redirect = result.claim.new_destination_requested
+            quote = result.redacted_text[:300]
+            if not result.extraction_ok and not redirect:
+                remedy = "unclear"
+        claim = Claim(request_id=uuid.uuid4().hex, thread_id=thread_id,
                       channel="portal", customer_id=body.customer_id, order_ref=body.order_id,
-                      remedy=body.remedy, quote=body.message[:300])
+                      remedy=remedy, new_destination_requested=redirect, quote=quote)
         case = pipeline.process_claim(deps.client, deps.db, claim, None, deps.stripe_client, t0)
         return {"receipt": _portal_view(deps.db, case), "decision_ms": case["decision_ms"]}
 

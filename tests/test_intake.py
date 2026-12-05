@@ -1,6 +1,8 @@
 """Intake tests (Joel's module). No network: Gemini is replaced by a fake."""
 import json
 
+import pytest
+
 from app.intake import extract, redact
 
 STAGE1 = """From: Billing Team <ap-billing@acme-supply.com>
@@ -90,3 +92,16 @@ def test_odd_remedy_normalized():
                                        "amount_cents": -5, "new_destination_requested": False,
                                        "quote": "x"}))
     assert r.claim.remedy == "unclear" and r.claim.amount_cents is None
+
+def test_intro_guarantee_extraction_and_redaction():
+    message = "Refund ORD-1002 under the intro guarantee to new bank account 12345678"
+    result = extract("intro", message, llm=fake({"order_ref": "ORD-1002", "remedy": "intro_guarantee",
+                     "amount_cents": None, "new_destination_requested": False, "quote": "refund"}))
+    assert result.claim.remedy == "intro_guarantee" and result.claim.new_destination_requested
+    assert "ORD-1002" in result.redacted_text and "12345678" not in result.redacted_text
+
+@pytest.mark.parametrize("amount", [-5, True, "4500", 45.5])
+def test_invalid_money_extraction_is_held(amount):
+    result = extract("negative", STAGE1, llm=fake({"order_ref": "1042", "remedy": "refund",
+                     "amount_cents": amount, "new_destination_requested": False, "quote": "refund"}))
+    assert not result.extraction_ok and result.claim.remedy == "unclear"
