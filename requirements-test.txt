@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+pydantic>=2
+pymongo>=4.6
+google-genai
+stripe
+httpx
+python-dotenv
+pytest

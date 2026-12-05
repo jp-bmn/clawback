@@ -1,0 +1,50 @@
+name: Clawback checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  authenticated-tests:
+    name: Authenticated replica-set tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MONGODB_TEST_URI: mongodb://ci:local-test-only@127.0.0.1:27017/?authSource=admin&replicaSet=rs0
+      MONGO_TEST_URI: mongodb://ci:local-test-only@127.0.0.1:27017/?authSource=admin&replicaSet=rs0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-test.txt
+      - name: Start local authenticated MongoDB
+        run: |
+          docker run -d --name clawback-mongo -p 127.0.0.1:27017:27017 mongo:8.0 bash -ec '
+            openssl rand -base64 72 >/tmp/replica.key
+            chown mongodb:mongodb /tmp/replica.key
+            chmod 400 /tmp/replica.key
+            exec docker-entrypoint.sh mongod --bind_ip_all --replSet rs0 --keyFile /tmp/replica.key'
+          mongo() { docker exec clawback-mongo mongosh --quiet --eval "$1"; }
+          for attempt in {1..30}; do
+            if mongo 'db.adminCommand({ping:1})'; then break; fi
+            sleep 1
+          done
+          mongo 'rs.initiate({_id:"rs0", members:[{_id:0, host:"localhost:27017"}]})'
+          mongo 'assert.soon(() => db.hello().isWritablePrimary, "no primary", 60000)'
+          mongo 'db.getSiblingDB("admin").createUser({user:"ci",pwd:"local-test-only",roles:["root"]})'
+      - name: Run all tests and require zero skips
+        run: |
+          python -m pytest -q --junitxml="$RUNNER_TEMP/clawback-tests.xml"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          report = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "clawback-tests.xml")
+          skipped = [case.get("name") for case in report.iter("testcase") if case.find("skipped") is not None]
+          if skipped:
+              raise SystemExit(f"Required tests skipped ({len(skipped)}): " + ", ".join(skipped))
+          PY
