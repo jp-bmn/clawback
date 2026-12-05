@@ -202,3 +202,41 @@ def test_ledger_holds_cite_clauses_that_exist_in_the_policy(env, monkeypatch):
     balance_hold = run(env, claim("1043"))["decision"]
     assert (balance_hold["reason"], balance_hold["clause_id"]) == ("balance_below_full", "C5")
     assert {budget_hold["clause_id"], balance_hold["clause_id"]} <= known
+
+
+def test_unexpected_error_before_reserve_holds_and_never_calls_stripe(env, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("db hiccup")
+
+    monkeypatch.setattr(pipeline, "decide", boom)
+    case = run(env, claim("1042"))
+    assert case["decision"]["outcome"] == "held" and case["decision"]["reason"] == "system_error"
+    assert not env.stripe.creates and ent_count(env) == 0 and reserved(env) == 0
+    assert env.db.events.find_one({"case_id": case["_id"], "type": "system_error"})["payload"] == {"error": "RuntimeError"}
+
+
+def test_crash_after_reserve_is_recorded_as_refunded_and_recovered_exactly_once(env, monkeypatch):
+    from app.reconcile import attempt, stranded
+
+    def crash(*a, **k):
+        raise RuntimeError("process died before calling Stripe")
+
+    monkeypatch.setattr(pipeline, "execute", crash)
+    case = run(env, claim("1042"))
+    ent = env.db.entitlements.find_one({"_id": "ch_1:full"})
+    assert ent["status"] == "authorized" and not env.stripe.creates and reserved(env) == 4500
+    assert case["decision"]["outcome"] == "refunded" and "recovered_after_error" in case["decision"]["notes"]
+    assert [e["_id"] for e in stranded(env.db)] == ["ch_1:full"]
+    attempt(env.db, ent, env.stripe)
+    attempt(env.db, ent, env.stripe)  # a second recovery attempt finds nothing left to do
+    ent = env.db.entitlements.find_one({"_id": "ch_1:full"})
+    assert ent["status"] == "succeeded" and ent["stripe_refund_id"] == "re_1"
+    assert [c["idempotency_key"] for c in env.stripe.creates] == ["ch_1:full"] and reserved(env) == 4500
+
+
+def test_manual_reconcile_also_completes_an_authorized_entitlement(env, monkeypatch):
+    monkeypatch.setattr(pipeline, "execute", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    case = run(env, claim("1042"))
+    pipeline.reconcile_case(env.db, case["_id"], env.stripe)
+    assert env.db.entitlements.find_one({"_id": "ch_1:full"})["status"] == "succeeded"
+    assert len(env.stripe.creates) == 1

@@ -103,6 +103,23 @@ def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset(
     return facts, decision
 
 
+def _fail_closed(db, case_id, policy, error: Exception):
+    """An unexpected error mid-pipeline. If the reservation had already committed, the refund is
+    still owed and the reconciler (or POST /cases/{id}/reconcile) completes it with the same
+    idempotency key, so say so; otherwise hold. Never calls Stripe from here."""
+    ent = db.entitlements.find_one({"case_id": case_id})
+    ledger.event(db, case_id, ent["_id"] if ent else None, "system_error",
+                 {"error": type(error).__name__})
+    if ent:
+        d = Decision(outcome="refunded", reason="eligible", clause_id="C1",
+                     policy_version=policy["version"], amount_cents=ent["amount_cents"],
+                     entitlement_id=ent["_id"], next_action=None, notes=["recovered_after_error"])
+    else:
+        d = _held(policy, "system_error", None, 0,
+                  "Retry the request; nothing was reserved or refunded")
+    return {}, d
+
+
 def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe_client=None) -> dict:
     """Run one claim end to end and return the stored case."""
     policy = load_policy(db)
@@ -113,7 +130,10 @@ def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe
                          "created_at": _now()})
     ledger.event(db, case_id, None, "proposed", {"remedy": claim.remedy, "quote": claim.quote,
                                                   "channel": claim.channel})
-    facts, decision = _run(client, db, case_id, claim, policy, stripe_client)
+    try:
+        facts, decision = _run(client, db, case_id, claim, policy, stripe_client)
+    except Exception as e:  # fail closed: a hold, never a guess
+        facts, decision = _fail_closed(db, case_id, policy, e)
     db.cases.update_one({"_id": case_id}, {"$set": {"facts": facts, "decision": decision.model_dump()}})
     return db.cases.find_one({"_id": case_id})
 
@@ -167,7 +187,7 @@ def reconcile_case(db, case_id: str, stripe_client=None) -> dict:
     ent = db.entitlements.find_one({"case_id": case_id})
     if not ent:
         raise ReviewError("case has no entitlement to reconcile")
-    if ent["status"] not in ("unknown", "pending"):
+    if ent["status"] not in ("authorized", "unknown", "pending"):
         raise ReviewError(f"entitlement is {ent['status']}; nothing to reconcile")
     attempt(db, ent, stripe_client)
     return db.cases.find_one({"_id": case_id})
