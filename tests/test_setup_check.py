@@ -3,6 +3,8 @@ import pytest
 
 from app.db import setup_users
 from app.setup_check import FLEX, PASS, FAIL, SKIP, change_stream_opens, main, run_checks
+from app.setup_check import judge_is_read_only, stripe_test_refund
+from pymongo.errors import OperationFailure
 from conftest import TEST_URI
 from helpers import FakeStripe, user_client
 
@@ -49,17 +51,18 @@ def test_repeating_the_refund_check_returns_the_same_refund(db, clients):
     stripe = FakeStripe(status="weird")
     out = [by_name(run_checks(app, app[db.name], None, stripe, ENV, refund_charge="ch_1"))["stripe_test_refund"]
            for _ in range(2)]
-    assert out[0] == out[1] == (PASS, "refund re_1 status=unknown (Stripe said 'weird')")
+    assert out[0] == out[1] == (FAIL, "refund re_1 status=unknown (Stripe said 'weird')")
     assert {c["key"] for c in stripe.create_calls} == {"setupcheck:ch_1"} and len(stripe.by_key) == 1
     assert stripe.create_calls[0]["amount"] == 100
 
 
 def test_admin_connection_fails_the_events_check_and_judge_with_write_access_fails(db, mongo_admin, clients):
     app, _ = clients
+    db.cases.insert_one({"_id": "__setup_check__"})
     rows = by_name(run_checks(mongo_admin, db, app, FakeStripe(), {}, judge_wait_s=0))
     assert rows["app_cannot_edit_events"] == (FAIL, "connected as a user that can edit events; use clawback_app")
     assert rows["judge_is_read_only"][0] == FAIL and "can insert into cases" in rows["judge_is_read_only"][1]
-    assert db.cases.count_documents({}) == 0  # probe doc removed
+    assert list(db.cases.find()) == [{"_id": "__setup_check__"}]
     assert rows["mongo_reachable"][0] == rows["transaction_commits"][0] == PASS
     assert rows["validators_present"][1].startswith("entitlements, budget_days, charges reject")
 
@@ -146,3 +149,19 @@ def test_cli_end_to_end_prints_table_and_exits_zero(db, clients, monkeypatch, ca
     assert "mongo_reachable" in out and "FAIL" not in out.split("\n\n")[0]
     for secret in (APP_PW, JUDGE_PW, "gemini-secret-value"):
         assert secret not in out
+
+
+@pytest.mark.parametrize("status", ["pending", "failed", "requires_action", "canceled"])
+def test_incomplete_refund_fails_setup(status):
+    result, detail = stripe_test_refund(FakeStripe(status=status), TEST_KEY, "ch_1", 100)
+    assert result == FAIL
+    assert status in detail
+
+
+def test_judge_probe_propagates_non_authorization_errors(db, monkeypatch):
+    def validation_failure(*args, **kwargs):
+        raise OperationFailure("validation failed", code=121)
+
+    monkeypatch.setattr(type(db.cases), "insert_one", validation_failure)
+    with pytest.raises(OperationFailure, match="validation failed"):
+        judge_is_read_only(db.client, db, wait_s=0)
