@@ -11,7 +11,8 @@ from helpers import FakeStripe, user_client
 APP_PW, JUDGE_PW = "app-pw-test", "judge-pw-test"
 TEST_KEY = "sk_test_" + "x" * 24
 ENV = {"GEMINI_API_KEY": "gemini-secret-value", "LLM_API_KEY": "llm-secret-value",
-       "MONGODB_URI_APP": "set", "MONGODB_URI_JUDGE": "set", "STRIPE_SECRET_KEY": TEST_KEY}
+       "MONGODB_URI_APP": "set", "MONGODB_URI_JUDGE": "set", "STRIPE_SECRET_KEY": TEST_KEY,
+       "ADMIN_TOKEN": "admin-secret-value"}
 
 
 @pytest.fixture

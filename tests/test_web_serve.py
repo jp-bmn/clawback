@@ -74,3 +74,17 @@ def test_unreachable_api_is_a_502_with_detail():
     client = TestClient(create_app("judge", "http://api", httpx.MockTransport(boom)))
     r = client.get("/queue")
     assert r.status_code == 502 and "unreachable" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("mode,expected", [("admin", "demo-token"), ("judge", None)])
+def test_only_the_private_proxy_supplies_server_configured_token(monkeypatch, mode, expected):
+    monkeypatch.setenv("ADMIN_TOKEN", "demo-token")
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("X-Admin-Token"))
+        return httpx.Response(200, json={})
+
+    client = TestClient(create_app(mode, "http://api", httpx.MockTransport(handler)))
+    assert client.get("/budget/today", headers={"X-Admin-Token": "browser-value"}).status_code == 200
+    assert seen == [expected]

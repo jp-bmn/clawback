@@ -150,6 +150,8 @@ class World:
 
 @pytest.fixture
 def world(mongo_admin, monkeypatch):
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
+    monkeypatch.delenv("ADMIN_AUTH_REQUIRED", raising=False)
     db = mongo_admin[f"cb_seed_{uuid.uuid4().hex[:10]}"]
     try:
         ensure_schema(db)
