@@ -1,0 +1,5 @@
+{
+  "thread_id": "thr_over_200",
+  "case": "over_per_refund_limit",
+  "raw_text": "From: purchasing@copperlinefab.example\nTo: refunds@fernhillgoods.example\nSubject: Refund request for ORD-5001\n\nHello,\n\nPlease refund order ORD-5001 ($250.00, the fabrication jig). The parts were out of spec. Original payment method is fine.\n\nCopperline purchasing\n"
+}
