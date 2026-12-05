@@ -10,7 +10,10 @@ from pipeline_fixtures import claim, env, run  # noqa: F401
 
 
 def test_portal_request_is_a_verified_requester_and_never_calls_stripe_directly(env):
-    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    def llm(_):
+        return json.dumps({"order_ref": None, "remedy": "unclear", "quote": "wrong item",
+                           "new_destination_requested": False, "amount_cents": None})
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe, llm=llm)))
     r = api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1042",
                                            "remedy": "refund", "message": "wrong item"})
     assert r.status_code == 200

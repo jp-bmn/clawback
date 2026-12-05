@@ -93,8 +93,10 @@ def decide(
     entitlement_id = f"{charge['_id']}:full"
     intro = False
     if claim.remedy == "intro_guarantee":
+        if not any(c.get("id") == "C6" for c in policy.get("clauses", [])):
+            return held("policy_unavailable", None, "Verify the introductory guarantee terms")
         if facts.get("intro_entitlement"):
-            notes.append("promo_already_used: intro guarantee is once per payment card")
+            notes.append("promo_already_used: C6 limits the intro guarantee to once per payment card")
         elif customer.get("card_fingerprint"):
             intro = True
             entitlement_id = f"{customer['card_fingerprint']}:intro_guarantee"
@@ -129,6 +131,6 @@ def decide(
     return out(
         "refunded",
         "eligible_intro_guarantee" if intro else "eligible",
-        "C1",
+        "C6" if intro else "C1",
         entitlement_id=entitlement_id,
     )

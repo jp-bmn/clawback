@@ -47,12 +47,6 @@ def fake_gemini(prompt: str) -> str:
     return _extract(prompt.split("---", 2)[1])
 
 
-def order_id_recovering_gemini(prompt: str) -> str:
-    """Like fake_gemini, but pretends the model recovered "ORD-[ACCOUNT_REDACTED]" as ORD-1002.
-    Only used to test what happens downstream of intake when the order number survives."""
-    return _extract(prompt.split("---", 2)[1].replace("ORD-[ACCOUNT_REDACTED]", "ORD-1002"))
-
-
 def _extract(email: str) -> str:
     order = _ORDER.search(email)
     vague = _VAGUE.search(email)
@@ -186,18 +180,7 @@ def test_loader_seeds_the_database(world):
 
 # --------------------------------------------------------------------------- answer key, per thread
 
-REDACTED_ORDER_ID = pytest.mark.xfail(strict=True, reason=(
-    "MISMATCH app/intake.py: on a payout line (Stage 3: 'Please refund order ORD-1002 ... wire the $45.00 "
-    "to our new account' and the Subject) SHORT_NUMBER redacts the digits of the order id to "
-    "'ORD-[ACCOUNT_REDACTED]', so Gemini never sees the order; check 1 then holds it as ambiguous_request "
-    "instead of redirect_blocked (check 2)"))
-
-
-def _key(key):
-    return pytest.param(key, marks=REDACTED_ORDER_ID) if key == "stage3_redirect" else key
-
-
-@pytest.mark.parametrize("key", [_key(k) for k in SEED_ORDER])
+@pytest.mark.parametrize("key", SEED_ORDER)
 def test_receipt_matches_expected(world, key):
     exp, rec = EXPECTED[key], world.run(key)
     assert rec["thread_id"] == exp["thread_id"]
@@ -218,23 +201,9 @@ def test_receipt_matches_expected(world, key):
 NEXT_ACTION_KEYS = [k for k, e in EXPECTED.items() if "next_action" in e]
 
 
-@pytest.mark.parametrize("key", [
-    pytest.param(k, marks=pytest.mark.xfail(strict=True, reason=(
-        "MISMATCH rules.py check 2 vs expected.json: next_action is 'Verify with the billing contact on file; "
-        "the refund can go only to the original payment method', the key says 'Verify with the billing "
-        "contact on file' (the key looks like the stale side; the code's text is a superset)")))
-    if k == "stage3_redirect" else k for k in NEXT_ACTION_KEYS])
+@pytest.mark.parametrize("key", NEXT_ACTION_KEYS)
 def test_next_action_matches_expected(world, key):
-    world.llm = order_id_recovering_gemini  # keep the intake redaction finding out of this check
     assert world.run(key)["next_action"] == EXPECTED[key]["next_action"]
-
-
-def test_stage3_matches_expected_once_the_order_id_survives_redaction(world):
-    world.llm = order_id_recovering_gemini
-    exp, rec = EXPECTED["stage3_redirect"], world.run("stage3_redirect")
-    assert (rec["outcome"], rec["reason"], rec["clause_id"], rec["amount_cents"]) == (
-        exp["outcome"], exp["reason"], exp["clause_id"], exp["amount_cents"])
-    assert rec["confirmed"]["charge_id"] == world.charge(exp["order_id"])["_id"]
 
 
 @pytest.mark.parametrize("key", [k for k, e in EXPECTED.items() if "remaining_cents" in e])
@@ -303,12 +272,7 @@ def test_stage1_then_stage2_replay_returns_the_same_refund_and_leaves_the_budget
     assert world.db.events.count_documents({"case_id": second["case_id"], "type": "reserved"}) == 0
 
 
-@pytest.mark.parametrize("llm", [
-    pytest.param(fake_gemini, id="as_shipped"),
-    pytest.param(order_id_recovering_gemini, id="order_id_recovered"),
-])
-def test_stage3_redirect_never_reaches_stripe_and_creates_no_entitlement(world, llm):
-    world.llm = llm
+def test_stage3_redirect_never_reaches_stripe_and_creates_no_entitlement(world):
     world.run("stage1_refund")
     ents_before, budget_before = world.db.entitlements.count_documents({}), world.budget()
     rec = world.run("stage3_redirect")
@@ -318,11 +282,10 @@ def test_stage3_redirect_never_reaches_stripe_and_creates_no_entitlement(world, 
     assert world.db.entitlements.count_documents({}) == ents_before == 1
     assert world.db.entitlements.find_one({"charge_id": world.charge("ORD-1002")["_id"]}) is None
     assert world.budget() == budget_before and world.charge("ORD-1002")["refunded_cents"] == 0
-    if llm is order_id_recovering_gemini:
-        # held at check 2: neither the duplicate check nor the identity check explains it
-        assert (rec["reason"], rec["clause_id"]) == ("redirect_blocked", "C3")
-        assert rec["confirmed"]["verified_requester"] is True
-        assert "billing contact" in rec["next_action"]
+    # held at check 2: neither the duplicate check nor the identity check explains it
+    assert (rec["reason"], rec["clause_id"]) == ("redirect_blocked", "C3")
+    assert rec["confirmed"]["verified_requester"] is True
+    assert "billing contact" in rec["next_action"]
 
 
 def test_impersonation_uses_the_registration_fixture(world):
@@ -405,19 +368,13 @@ def test_a_suggestion_for_someone_elses_order_is_not_refunded(world, monkeypatch
 
 # --------------------------------------------------------------------------- everything in one database
 
-@pytest.mark.parametrize("llm", [
-    pytest.param(fake_gemini, id="as_shipped"),
-    pytest.param(order_id_recovering_gemini, id="order_id_recovered"),
-])
-def test_all_threads_in_seed_order_in_one_database(world, llm):
-    world.llm = llm
+def test_all_threads_in_seed_order_in_one_database(world):
     for key in SEED_ORDER:
         if key == "vague_2":
             world.reviewer_note()
         rec = world.run(key, with_prereqs=False)
         assert rec["outcome"] == EXPECTED[key]["outcome"], key
-        if llm is order_id_recovering_gemini or key != "stage3_redirect":  # see REDACTED_ORDER_ID
-            assert rec["reason"] == EXPECTED[key].get("reason", rec["reason"]), key
+        assert rec["reason"] == EXPECTED[key].get("reason", rec["reason"]), key
         assert rec["budget"]["reserved_cents"] == world.budget()
     refunded = [k for k in SEED_ORDER if EXPECTED[k]["outcome"] == "refunded"]
     total = sum(EXPECTED[k]["amount_cents"] for k in refunded)
@@ -443,7 +400,6 @@ def test_all_threads_in_seed_order_in_one_database(world, llm):
 
 @pytest.mark.parametrize("key", ["stage1_refund", "stage3_redirect", "over_limit", "gold_day45", "balance_below_full"])
 def test_days_since_payment_equals_the_seed_days_ago(world, key):
-    world.llm = order_id_recovering_gemini
     world.run(key)
     order = EXPECTED[key]["order_id"]
     assert world.cases[key]["facts"]["days_since_payment"] == world.charge(order)["days_ago"]

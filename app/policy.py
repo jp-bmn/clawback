@@ -1,4 +1,4 @@
-"""Policy v1 fallback. Owner: Jason.
+"""Policy v1 seed. Owner: Jason.
 
 The source of truth is data/seed/policy_v1.json (loaded into the `policies` collection by
 data/seed/load.py with _id = version). rules.decide() takes a policy dict of that shape:
