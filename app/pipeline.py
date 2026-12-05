@@ -18,7 +18,6 @@ from app.db import ensure_budget_day, merchant_day
 from app.execute import execute
 from app.facts import load_facts
 from app.models import Claim, Decision
-from app.policy import DEFAULT_POLICY
 from app.reconcile import attempt
 from app.rules import decide
 
@@ -43,12 +42,15 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def load_policy(db) -> dict:
-    return db.policies.find_one(sort=[("effective_from", -1)], projection={"_id": 0}) or DEFAULT_POLICY
+def load_policy(db) -> dict | None:
+    return db.policies.find_one(
+        {"effective_from": {"$lte": merchant_day()}}, sort=[("effective_from", -1)], projection={"_id": 0},
+    )
 
 
-def _held(policy: dict, reason: str, clause: str | None, amount: int, next_action: str) -> Decision:
-    return Decision(outcome="held", reason=reason, clause_id=clause, policy_version=policy["version"],
+def _held(policy: dict | None, reason: str, clause: str | None, amount: int, next_action: str) -> Decision:
+    version = (policy or {}).get("version", "unavailable")
+    return Decision(outcome="held", reason=reason, clause_id=clause, policy_version=version,
                     amount_cents=amount, entitlement_id=None, next_action=next_action)
 
 
@@ -69,19 +71,30 @@ def suggest_for_vague_order(db, claim: Claim) -> Claim:
     return claim
 
 
-def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client):
-    """Check 9 and the Stripe call. Returns the final Decision; mutates nothing else."""
+def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client, overrides):
+    """Check 9 and the Stripe call. Returns the final decision and records a racing winner in the facts."""
     amount = decision.amount_cents
     charge = facts["charge"]
     day = merchant_day()
     ensure_budget_day(db, day, policy["limits"]["per_day_cents"])
     result = ledger.reserve(client, db, case_id, decision.entitlement_id, charge["_id"], amount, day)
+    if result == "replayed" and decision.reason == "eligible_intro_guarantee":
+        # A different charge can win the shared card key after our fact lookup.
+        # Apply the ordinary policy to this charge, with a separate :full key.
+        winner = db.entitlements.find_one({"_id": decision.entitlement_id})
+        if winner and winner["charge_id"] != charge["_id"]:
+            facts["intro_entitlement"] = winner
+            decision = decide(claim, facts, policy, overrides)
+            if decision.outcome != "refunded":
+                return decision
+            result = ledger.reserve(client, db, case_id, decision.entitlement_id, charge["_id"], amount, day)
     if result == "reserved":
         ent = db.entitlements.find_one({"_id": decision.entitlement_id})
         execute(db, ent, stripe_client)
         return decision
     if result == "replayed":
         ent = db.entitlements.find_one({"charge_id": charge["_id"]}) or {}
+        facts["existing_entitlement"] = ent
         return decision.model_copy(update={
             "outcome": "replayed", "reason": "replayed", "clause_id": None,
             "entitlement_id": ent.get("_id", decision.entitlement_id), "next_action": None})
@@ -93,11 +106,16 @@ def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, st
 
 def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset()):
     facts = load_facts(db, claim)
-    decision = decide(claim, facts, policy, overrides)
+    if policy is None:
+        charge = facts.get("charge") or {}
+        decision = _held(None, "policy_unavailable", None, charge.get("amount_cents", 0),
+                         "Verify the effective merchant policy")
+    else:
+        decision = decide(claim, facts, policy, overrides)
     ledger.event(db, case_id, decision.entitlement_id, "decided",
                  {"outcome": decision.outcome, "reason": decision.reason, "stage": "rules"})
     if decision.outcome == "refunded":
-        final = _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client)
+        final = _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client, overrides)
         if final is not decision:
             ledger.event(db, case_id, final.entitlement_id, "decided",
                          {"outcome": final.outcome, "reason": final.reason, "stage": "ledger"})

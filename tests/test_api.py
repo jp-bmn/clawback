@@ -10,7 +10,10 @@ from pipeline_fixtures import claim, env, run  # noqa: F401
 
 
 def test_portal_request_is_a_verified_requester_and_never_calls_stripe_directly(env):
-    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    def llm(_):
+        return json.dumps({"order_ref": None, "remedy": "unclear", "quote": "wrong item",
+                           "new_destination_requested": False, "amount_cents": None})
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe, llm=llm)))
     r = api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1042",
                                            "remedy": "refund", "message": "wrong item"})
     assert r.status_code == 200
@@ -127,3 +130,15 @@ def test_results_use_sample_median_and_nearest_rank_p95(env, samples, middle, p9
     api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
     timing = api.get("/admin/results").json()["decision_time"]
     assert (timing["median_ms"], timing["p95_ms"]) == (middle, p95)
+
+@pytest.mark.parametrize(("output", "reason"), [
+    (json.dumps({"order_ref": None, "remedy": "refund", "quote": "new bank",
+                 "new_destination_requested": True, "amount_cents": None}), "redirect_blocked"),
+    ("bad extraction", "ambiguous_request"),
+])
+def test_portal_verifies_destination_before_reservation(env, output, reason):
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe, llm=lambda _: output)))
+    response = api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1042",
+                        "message": "Send the refund to another bank."})
+    assert response.json()["receipt"]["reason"] == reason
+    assert not env.stripe.creates and env.db.entitlements.count_documents({}) == 0
