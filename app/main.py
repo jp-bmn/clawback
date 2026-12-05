@@ -69,6 +69,11 @@ def _with_billing_contact(db, case: dict) -> dict:
     return {**case, "facts": facts}
 
 
+def _replay_entitlement_id(case):
+    existing = (case.get("facts") or {}).get("existing_entitlement") or {}
+    return (case.get("decision") or {}).get("entitlement_id") or existing.get("_id")
+
+
 def _receipt(db, case: dict, admin: bool = False):
     events = list(db.events.find({"case_id": case["_id"]}, {"_id": 0}))
     decision = case.get("decision") or {}
@@ -77,7 +82,7 @@ def _receipt(db, case: dict, admin: bool = False):
     if decision.get("outcome") == "replayed":
         existing = (case.get("facts") or {}).get("existing_entitlement") or {}
         original_case_id = existing.get("case_id")
-        entitlement_id = decision.get("entitlement_id") or existing.get("_id")
+        entitlement_id = _replay_entitlement_id(case)
         if entitlement_id:
             processor_events = list(db.events.find({
                 "entitlement_id": entitlement_id,
@@ -102,8 +107,9 @@ def _case_view(db, case: dict, redact: bool = False, admin: bool = False) -> dic
 
 def _stripe_statuses(db, cases: list[dict]) -> dict[str, str | None]:
     # A replay has no Stripe attempts of its own. Read its original operation in the same batch.
-    entitlements = {(c.get("decision") or {}).get("entitlement_id") for c in cases}
-    entitlements.discard(None)
+    replay_ids = {c["_id"]: _replay_entitlement_id(c) for c in cases
+                  if (c.get("decision") or {}).get("outcome") == "replayed"}
+    entitlements = {key for key in replay_ids.values() if key}
     query = {"type": {"$in": STRIPE_EVENTS},
              "$or": [{"case_id": {"$in": [c["_id"] for c in cases]}},
                      {"entitlement_id": {"$in": list(entitlements)}}]}
@@ -113,16 +119,16 @@ def _stripe_statuses(db, cases: list[dict]) -> dict[str, str | None]:
         by_entitlement.setdefault(entry.get("entitlement_id"), []).append(entry)
     statuses = {}
     for case in cases:
-        decision = case.get("decision") or {}
         events = by_case.get(case["_id"], [])
-        if decision.get("outcome") == "replayed" and decision.get("entitlement_id"):
-            events = by_entitlement.get(decision["entitlement_id"], events)
+        if replay_ids.get(case["_id"]):
+            events = by_entitlement.get(replay_ids[case["_id"]], events)
         statuses[case["_id"]] = processor_state(case, events)[0]
     return statuses
 
 
 def _queue(db, limit):
-    fields = {"request_id": 1, "thread_id": 1, "decision": 1, "created_at": 1}
+    fields = {"request_id": 1, "thread_id": 1, "decision": 1, "created_at": 1,
+              "review.action": 1, "facts.existing_entitlement": 1}
     cases = db.cases.find({}, fields).sort("created_at", -1).limit(max(1, min(limit, 500)))
     return _queue_rows(db, list(cases))
 

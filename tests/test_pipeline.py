@@ -317,6 +317,9 @@ def test_denial_closes_case_against_in_flight_approval(env, no_cognee, monkeypat
 
     assert build_receipt(denied, []).review_action == "deny"
     assert "closed" in build_receipt(denied, []).next_action
+    from app.main import _queue
+
+    assert _queue(env.db, 1)[0]["review_action"] == "deny"
     for action in ("approve", "deny"):
         with pytest.raises(pipeline.ReviewError):
             pipeline.review_case(*args, action, "c", "again", "1043", env.stripe)
