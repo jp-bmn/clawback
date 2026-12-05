@@ -61,3 +61,33 @@ button:disabled{opacity:.5;cursor:default}
 .empty{color:var(--mute);padding:18px;text-align:center}
 .compare-bar{display:flex;gap:10px;align-items:center;margin-bottom:10px;font-size:13px}
 @media(max-width:980px){main{grid-template-columns:1fr}.grid3{grid-template-columns:1fr}.grid2{grid-template-columns:1fr}}
+
+/* ---- v2: answers strip, unverified state, compare ---- */
+:root{--unv:#9a3412;--unv-bg:#fff7ed;--unv-line:#ea580c}
+.b-unverified{background:var(--unv-bg);color:var(--unv);border:1px dashed var(--unv-line)}
+.callout.unv{background:var(--unv-bg);color:#7c2d12;border:1px dashed var(--unv-line)}
+.answers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0 4px}
+.answer{border:1px solid var(--line);border-left-width:4px;border-radius:8px;padding:9px 11px;background:#fff;min-width:0}
+.answer .q{font-size:11.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--mute);margin-bottom:3px}
+.answer .a{font-size:14px;overflow-wrap:anywhere}
+.answer.t-ok{border-left-color:var(--green)}
+.answer.t-info{border-left-color:var(--blue)}
+.answer.t-warn{border-left-color:#d97706}
+.answer.t-neutral{border-left-color:#98a2b3}
+.answer.t-bad{border-left-color:var(--red)}
+.answer.t-unv{border-left:4px dashed var(--unv-line);background:var(--unv-bg)}
+.chip-row{margin-top:10px}
+.chip{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 10px;font-size:12.5px;color:var(--mute);background:#fff}
+.toolbar{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:12.5px}
+.toolbar button{padding:4px 10px;font-size:13px}
+details.timeline-box{margin-top:14px}
+details.timeline-box summary{cursor:pointer;font-size:13px;color:var(--mute);text-transform:uppercase;letter-spacing:.5px}
+details.timeline-box ol{margin-top:8px}
+.card.delta table{margin-top:6px}
+.card.delta td.same{color:var(--green);font-weight:600}
+.card.delta td.diff{color:#6b3d00;font-weight:600}
+:focus-visible{outline:2px solid #1d5fb4;outline-offset:2px}
+@media(max-width:980px){.answers{grid-template-columns:1fr}}
+main>section{min-width:0}
+#queue{overflow-x:auto}
+@media(max-width:980px){main{grid-template-columns:minmax(0,1fr)}}

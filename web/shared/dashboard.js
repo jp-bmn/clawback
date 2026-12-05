@@ -1,7 +1,7 @@
 // Queue + receipt dashboard. body[data-mode] is "judge" (read-only, redacted, port 8080 API)
 // or "admin" (private API on port 8000: submit threads, review, reconcile, feedback).
-import { h, $, call, enc, usd, badge, words, shortId, when, budgetMeter } from "../shared/lib.js";
-import { renderReceipt } from "../shared/receipt.js";
+import { h, $, call, enc, usd, words, shortId, when, budgetMeter, outcomeBadge, stripeBadge } from "../shared/lib.js";
+import { renderReceipt, deltaStrip } from "../shared/receipt.js";
 
 const MODE = document.body.dataset.mode;
 const ADMIN = MODE === "admin";
@@ -17,7 +17,7 @@ const api = ADMIN
       receipt: (id) => call("GET", `/receipts/${enc(id)}`),
     };
 
-const state = { rows: [], current: null, compare: new Set() };
+const state = { rows: [], current: null, compare: new Set(), comparing: false };
 
 // ---------------------------------------------------------------- budget
 
@@ -29,6 +29,15 @@ async function refreshBudget() {
 }
 
 // ---------------------------------------------------------------- queue
+
+function connMessage(e) {
+  if (e.status === 401 || e.status === 403) {
+    return "The private API requires an admin token. Set ADMIN_TOKEN in the environment of `python -m web.serve --mode admin` (same value as the API) and restart it.";
+  }
+  if (e.status === 503) return `The private API refused the request: ${e.message}`;
+  if (e.status === 502) return e.message;
+  return `Cannot reach the API: ${e.message}`;
+}
 
 function queueTable() {
   if (!state.rows.length) return h("div", { class: "empty" }, "No cases yet.");
@@ -47,10 +56,10 @@ function queueTable() {
             onchange: (e) => toggleCompare(r.case_id, e.target.checked),
           })),
         h("td", { class: "mute" }, when(r.created_at)),
-        h("td", null, badge(r.outcome)),
+        h("td", null, outcomeBadge(r.outcome, r.stripe_status)),
         h("td", null, words(r.reason)),
         h("td", { class: "right" }, usd(r.amount_cents)),
-        h("td", null, r.stripe_status ? badge(r.stripe_status) : h("span", { class: "mute" }, "—")),
+        h("td", null, r.outcome === "replayed" && !r.stripe_status ? h("span", { class: "mute" }, "existing refund") : stripeBadge(r.stripe_status)),
         h("td", { class: "mono mute" }, shortId(r.case_id)));
     })));
 }
@@ -65,7 +74,7 @@ async function refreshQueue() {
     state.rows = await api.queue();
     $("#conn").textContent = "";
   } catch (e) {
-    $("#conn").textContent = `Cannot reach the API: ${e.message}`;
+    $("#conn").textContent = connMessage(e);
   }
   paintQueue();
 }
@@ -80,7 +89,7 @@ async function select(caseId) {
 
 async function paintDetail(rebuildActions) {
   const panel = $("#detail");
-  if (state.compare.size === 2) return paintCompare();
+  if (state.comparing) return paintCompare();
   if (!state.current) {
     panel.replaceChildren(h("div", { class: "empty" }, "Select a case to see its receipt."));
     return;
@@ -88,15 +97,24 @@ async function paintDetail(rebuildActions) {
   let receipt;
   try { receipt = await api.receipt(state.current); }
   catch (e) { panel.replaceChildren(h("div", { class: "msg err" }, `Could not load receipt: ${e.message}`)); return; }
-  if (state.compare.size === 2) return;
+  if (state.comparing) return;
   let body = $("#receipt-body");
   if (!body || rebuildActions) {
-    panel.replaceChildren(h("div", { class: "card" }, h("div", { id: "receipt-body" })),
+    panel.replaceChildren(h("div", { class: "card" }, h("div", { id: "receipt-body" }), h("div", { id: "replay-link" })),
       ADMIN ? h("div", { id: "actions" }) : null);
     body = $("#receipt-body");
   }
   body.replaceChildren(renderReceipt(receipt));
+  $("#replay-link").replaceChildren(...(receipt.outcome === "replayed" ? [replayLink(receipt)] : []));
   if (ADMIN && rebuildActions) $("#actions").replaceChildren(...actions(receipt));
+}
+
+// ---------------------------------------------------------------- compare (Stage 2)
+
+function updateToolbar() {
+  const n = state.compare.size;
+  $("#compare-btn").disabled = n !== 2;
+  $("#compare-note").textContent = n === 0 ? "Tick two cases to compare them side by side." : n === 1 ? "Tick one more case." : "Ready to compare.";
 }
 
 function toggleCompare(id, on) {
@@ -104,23 +122,68 @@ function toggleCompare(id, on) {
   if (state.compare.size > 2) { // keep the two most recent picks
     const [first] = state.compare; state.compare.delete(first);
   }
+  updateToolbar();
   paintQueue();
-  $("#compare-note").textContent = state.compare.size === 2 ? "Comparing two cases." : state.compare.size === 1 ? "Pick one more case to compare." : "";
-  if (state.compare.size === 2) paintCompare();
-  else if (state.current) paintDetail(true);
-  else paintDetail(false);
+}
+
+function startCompare() {
+  if (state.compare.size !== 2) return;
+  state.comparing = true;
+  paintCompare();
+}
+
+function closeCompare() {
+  state.comparing = false;
+  state.compare.clear();
+  updateToolbar();
+  paintQueue();
+  paintDetail(true);
+}
+
+// Find the earlier refund that this replay points at: same charge, decided as "refunded".
+async function findOriginal(replay) {
+  const candidates = state.rows.filter((x) => x.case_id !== replay.case_id && x.outcome === "refunded").slice(0, 40);
+  const receipts = await Promise.all(candidates.map((x) => api.receipt(x.case_id).catch(() => null)));
+  const hit = receipts.find((r) => r && r.confirmed?.charge_id && r.confirmed.charge_id === replay.confirmed?.charge_id);
+  return hit ? hit.case_id : null;
+}
+
+function replayLink(replay) {
+  const msg = h("span", { class: "msg" });
+  const btn = h("button", { onclick: async () => {
+    btn.disabled = true; msg.textContent = "Looking for the original refund…"; msg.className = "msg";
+    try {
+      const id = await findOriginal(replay);
+      if (!id) { msg.className = "msg err"; msg.textContent = "The original refund is not in the current queue."; return; }
+      state.compare = new Set([id, replay.case_id]);
+      state.comparing = true;
+      updateToolbar(); paintQueue(); paintCompare();
+    } catch (e) { msg.className = "msg err"; msg.textContent = e.message; }
+    finally { btn.disabled = false; }
+  } }, "Compare with the original refund");
+  return h("div", { class: "row", style: "margin-top:12px" }, btn, msg);
 }
 
 async function paintCompare() {
   const ids = [...state.compare];
-  const cols = await Promise.all(ids.map(async (id) => {
-    try { return h("div", { class: "card" }, renderReceipt(await api.receipt(id))); }
-    catch (e) { return h("div", { class: "msg err" }, `Could not load ${id}: ${e.message}`); }
-  }));
+  let receipts;
+  try { receipts = await Promise.all(ids.map((id) => api.receipt(id))); }
+  catch (e) {
+    $("#detail").replaceChildren(h("div", { class: "msg err" }, `Could not load receipts: ${e.message}`),
+      h("button", { class: "sec", onclick: closeCompare }, "Close"));
+    return;
+  }
+  // Original refund on the left, the later request on the right.
+  receipts.sort((a, b) => (a.outcome === "replayed") - (b.outcome === "replayed"));
+  const [left, right] = receipts;
+  const isReplayPair = right.outcome === "replayed" && left.outcome !== "replayed";
   $("#detail").replaceChildren(
     h("div", { class: "compare-bar" }, h("strong", null, "Side by side"),
-      h("button", { class: "sec", onclick: () => { state.compare.clear(); $("#compare-note").textContent = ""; paintQueue(); paintDetail(true); } }, "Close")),
-    h("div", { class: "grid2" }, cols));
+      h("button", { class: "sec", onclick: closeCompare }, "Close")),
+    isReplayPair ? deltaStrip(left, right) : null,
+    h("div", { class: "grid2" }, receipts.map((r, i) => h("div", { class: "card" },
+      h("div", { class: "mute", style: "font-size:12px;margin-bottom:6px" }, isReplayPair ? (i === 0 ? "ORIGINAL REQUEST" : "SECOND REQUEST") : `CASE ${i + 1}`),
+      renderReceipt(r)))));
 }
 
 // ---------------------------------------------------------------- admin actions
@@ -229,11 +292,13 @@ async function threadCard() {
 async function boot() {
   $("#budget").replaceWith(budgetMeter(null));
   if (ADMIN) threadCard();
+  $("#compare-btn").addEventListener("click", startCompare);
+  updateToolbar();
   await Promise.all([refreshQueue(), refreshBudget()]);
   paintDetail(true);
   setInterval(async () => {
     await Promise.all([refreshQueue(), refreshBudget()]);
-    if (state.current && state.compare.size !== 2) paintDetail(false);
+    if (state.current && !state.comparing) paintDetail(false);
   }, POLL_MS);
 }
 boot();

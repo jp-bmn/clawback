@@ -1,5 +1,6 @@
 // Receipt rendering. Shared by the judge (read-only) and admin views.
-import { h, usd, words, badge } from "./lib.js";
+import { h, usd, words, badge, outcomeBadge, stripeBadge } from "./lib.js";
+import { answers } from "./answers.js";
 
 const kv = (rows) =>
   h("dl", { class: "kv" }, rows.filter(Boolean).flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v ?? "—")]));
@@ -25,12 +26,13 @@ function said(r) {
     s.quote ? h("blockquote", null, s.quote) : null);
 }
 
-function suggested(r) {
+// Cognee's suggestion is a hint, never proof. Empty: one quiet line. Present: its own panel.
+function suggestion(r) {
   const s = r.suggested;
-  return h("div", { class: "col sugg" }, h("h3", null, "Cognee suggested"),
-    s ? kv([["Order", s.order_id], ["Source", s.source]])
-      : h("div", { class: "mute" }, "No suggestion"),
-    s ? h("div", { class: "mute", style: "margin-top:8px;font-size:12.5px" }, "A suggestion only. The rules confirm it against the billing record.") : null);
+  if (!s) return h("div", { class: "chip-row" }, h("span", { class: "chip" }, "Cognee: no suggestion"));
+  return h("div", { class: "col sugg", style: "margin-top:12px" }, h("h3", null, "Cognee suggested"),
+    kv([["Order", s.order_id], ["Source", s.source]]),
+    h("div", { class: "mute", style: "margin-top:8px;font-size:12.5px" }, "A suggestion only. The rules confirm it against the billing record."));
 }
 
 function confirmed(r) {
@@ -61,16 +63,13 @@ function confirmed(r) {
 
 function stripeBlock(r) {
   const called = r.stripe_status != null;
-  const items = [
-    ["Stripe status", called ? badge(r.stripe_status) : badge(null, "no Stripe call")],
+  return kv([
+    ["Stripe status", called ? stripeBadge(r.stripe_status) : badge(null, "no Stripe call")],
     ["Refund ID", r.stripe_refund_id ? h("span", { class: "mono" }, r.stripe_refund_id) : "—"],
-  ];
-  const warn = called && !r.execution_verified
-    ? h("div", { class: "callout warn" }, "Execution unverified: Stripe has not confirmed pending, succeeded or failed. The reservation is kept and no second refund is made.")
-    : null;
-  return h("div", null, kv(items), warn);
+  ]);
 }
 
+// The receipt's budget is today's live figure, not a snapshot taken at decision time.
 function budgetBlock(r) {
   const b = r.budget;
   if (!b) return h("div", { class: "mute" }, "Budget position not available.");
@@ -80,24 +79,75 @@ function budgetBlock(r) {
     h("div", { class: "meter", style: "background:#e3e7ee;margin-top:6px" }, h("div", { style: `width:${pct}%;background:#1d5fb4` })));
 }
 
+// One distinct, loud state for "Stripe has not confirmed". Not an amber hold, never a success.
+function stripeState(r) {
+  if (r.stripe_status === "unknown") {
+    return h("div", { class: "callout unv", role: "status" },
+      h("strong", null, "⚠ Stripe's reply is not confirmed. "),
+      "The reservation is kept and no second refund will be made. Reconciling retries Stripe with the same idempotency key and can recover the original refund; it cannot start a new one.");
+  }
+  if (r.stripe_status === "failed") {
+    return h("div", { class: "callout warn", role: "status" },
+      h("strong", null, "Stripe reported this refund failed. "),
+      "The budget reservation was released. Later requests on this charge come back as replays, and a human reset is needed to retry.");
+  }
+  if (r.outcome === "replayed") {
+    return h("div", { class: "callout ok" }, h("strong", null, "Replay. "), "This request matches an existing entitlement: no second refund and no second budget reservation.");
+  }
+  return null;
+}
+
 export function renderReceipt(r) {
   const next = r.next_action
     ? h("div", { class: "callout next" }, h("strong", null, "Next action: "), r.next_action) : null;
-  const ok = r.outcome === "replayed"
-    ? h("div", { class: "callout ok" }, "Replay: this request matches an existing entitlement. No second refund and no second budget reservation.") : null;
   return h("div", { class: "receipt" },
     h("div", { class: "rhead" },
-      badge(r.outcome), h("h2", null, words(r.reason)),
+      outcomeBadge(r.outcome, r.stripe_status), h("h2", null, words(r.reason)),
       h("span", { class: "amt" }, usd(r.amount_cents))),
     h("div", { class: "mute mono", style: "margin-top:4px" },
       `case ${r.case_id} · thread ${r.thread_id} · policy ${r.policy_version || "—"}${r.clause_id ? ` · clause ${r.clause_id}` : ""}`),
-    next, ok,
-    h("div", { class: "grid3", style: "margin-top:12px" }, said(r), suggested(r), confirmed(r)),
+    h("div", { class: "answers" }, answers(r).map((a) =>
+      h("div", { class: `answer t-${a.tone}` }, h("div", { class: "q" }, a.q), h("div", { class: "a" }, a.text)))),
+    next,
+    stripeState(r),
+    h("div", { class: "grid2", style: "margin-top:12px" }, said(r), confirmed(r)),
+    suggestion(r),
     h("div", { class: "grid2", style: "margin-top:14px" },
       h("div", null, h("h3", null, "Stripe"), stripeBlock(r)),
-      h("div", null, h("h3", null, "Budget after this case"), budgetBlock(r))),
-    h("h3", { style: "margin-top:14px" }, "Timeline"),
-    r.timeline?.length
-      ? h("ol", { class: "timeline" }, r.timeline.map((e) => h("li", null, h("span", { class: "mono" }, e.type), " ", h("span", { class: "mute" }, e.at))))
-      : h("div", { class: "mute" }, "No events recorded."));
+      h("div", null, h("h3", null, "Daily budget now"), budgetBlock(r))),
+    h("details", { class: "timeline-box" },
+      h("summary", null, `Timeline (${r.timeline?.length ?? 0} events)`),
+      r.timeline?.length
+        ? h("ol", { class: "timeline" }, r.timeline.map((e) => h("li", null, h("span", { class: "mono" }, e.type), " ", h("span", { class: "mute" }, e.at))))
+        : h("div", { class: "mute" }, "No events recorded.")));
+}
+
+// ---- Stage 2: what the two receipts prove about a replay -----------------------------------
+
+const count = (r, types) => (r.timeline || []).filter((e) => types.includes(e.type)).length;
+const STRIPE_EVENTS = ["stripe_result", "stripe_unreachable"];
+
+// `original` is the case that made the refund; `replay` is the later request about the same charge.
+export function deltaStrip(original, replay) {
+  const sameCharge = original.confirmed?.charge_id && original.confirmed.charge_id === replay.confirmed?.charge_id;
+  const idA = original.stripe_refund_id, idB = replay.stripe_refund_id;
+  const sameRefund = idA && idB ? idA === idB : null;
+  const resA = count(original, ["reserved"]), resB = count(replay, ["reserved"]);
+  const stripeA = count(original, STRIPE_EVENTS), stripeB = count(replay, STRIPE_EVENTS);
+  const proven = replay.outcome === "replayed" && sameCharge && sameRefund !== false && resB === 0 && stripeB === 0 && resA >= 1;
+
+  const row = (label, a, b, same) => h("tr", null,
+    h("td", null, label), h("td", null, a), h("td", null, b),
+    h("td", { class: same === true ? "same" : same === false ? "diff" : "mute" }, same === true ? "same" : same === false ? "different" : "—"));
+  return h("div", { class: "card delta" },
+    proven
+      ? h("div", { class: "callout ok" }, h("strong", null, "Replay confirmed. "), "Same charge, same refund, and the second request recorded no new reservation and no Stripe call.")
+      : h("div", { class: "callout next" }, "These receipts do not by themselves prove a replay. Compare the rows below."),
+    h("table", null,
+      h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Original"), h("th", null, "Second request"), h("th", null, ""))),
+      h("tbody", null,
+        row("Charge", original.confirmed?.charge_id ?? "—", replay.confirmed?.charge_id ?? "—", sameCharge ? true : original.confirmed?.charge_id ? false : null),
+        row("Stripe refund ID", idA ?? "—", idB ?? "—", sameRefund),
+        row("Budget reservations recorded", String(resA), String(resB), resA === resB),
+        row("Stripe results recorded", String(stripeA), String(stripeB), stripeA === stripeB))));
 }
