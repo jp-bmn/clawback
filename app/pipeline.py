@@ -86,9 +86,13 @@ def suggest_for_vague_order(db, claim: Claim) -> Claim:
     paid_orders = [(c["order_id"], str(c["paid_at"])) for c in charges
                    if c.get("order_id") and c.get("paid_at")
                    and (c.get("requester_email") or "").lower() == claim.sender_email.lower()]
-    cases = db.cases.distinct("_id", {"facts.customer._id": cust["_id"]})
-    sources = db.events.distinct("case_id", {
-        "case_id": {"$in": cases}, "type": {"$in": ["reviewed", "feedback"]}})
+    cases = db.cases.find({"facts.customer._id": cust["_id"], "facts.verified_requester": True},
+                          {"claim.sender_email": 1})
+    case_senders = {c["_id"]: (c.get("claim", {}).get("sender_email") or "").lower() for c in cases}
+    events = db.events.find({"case_id": {"$in": list(case_senders)}, "type": {"$in": ["review_note", "feedback"]},
+                             "payload.sent_to_cognee": True}, {"case_id": 1, "type": 1, "payload": 1})
+    sources = memory.supported_sources(events, cust.get("name", ""), claim.sender_email.lower(),
+                                      claim.order_ref, paid_orders, case_senders)
     order_id, source = asyncio.run(memory.suggest_order(
         claim.sender_email, claim.order_ref, order_ids, customer_id=cust["_id"],
         paid_orders=paid_orders, sources=sources))
@@ -267,10 +271,13 @@ def review_case(client, db, case_id: str, action: str, reviewer: str, reason: st
                               "decision": new.model_dump()})
 
     facts, new = _run(client, db, case_id, claim, policy, stripe_client, persist, frozenset(overrides))
-    if order_id and claim.sender_email and claim.order_ref:
+    if ("order" in overrides and order_id and claim.sender_email
+            and facts.get("verified_requester") and (facts.get("charge") or {}).get("order_id") == order_id):
         note = (f"Reviewer note on case {case_id}: when {claim.sender_email} says "
                 f"'{case['claim'].get('order_ref')}', they mean order {order_id}.")
-        asyncio.run(memory.remember_note(note, customer_id=(facts.get("customer") or {}).get("_id", "")))
+        sent = asyncio.run(memory.remember_note(note, customer_id=facts["customer"]["_id"]))
+        ledger.event(db, case_id, new.entitlement_id, "review_note", {
+            "sent_to_cognee": sent, "order_id": order_id, "order_ref": case["claim"].get("order_ref")})
     return db.cases.find_one({"_id": case_id})
 
 
@@ -290,8 +297,9 @@ def record_feedback(db, case_id: str, reviewer: str, text: str) -> dict:
     case = db.cases.find_one({"_id": case_id})
     if not case:
         raise KeyError(case_id)
-    customer = (case.get("facts") or {}).get("customer") or {}
-    sent = asyncio.run(memory.remember_note(
+    facts = case.get("facts") or {}
+    customer = facts.get("customer") or {}
+    sent = bool(facts.get("verified_requester")) and asyncio.run(memory.remember_note(
         f"Reviewer feedback on case {case_id}: {text}", customer_id=customer.get("_id", "")))
     ledger.event(db, case_id, (case.get("decision") or {}).get("entitlement_id"), "feedback",
                  {"reviewer": reviewer, "text": text, "sent_to_cognee": sent})

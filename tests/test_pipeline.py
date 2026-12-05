@@ -353,3 +353,35 @@ def test_process_exit_at_stripe_boundary_keeps_original_decision_and_facts(env, 
     after = _receipt(env.db, env.db.cases.find_one({}))
     assert after.execution_verified and after.stripe_status == "succeeded" and after.clause_id == "C6"
     assert len(env.stripe.creates) == 1
+
+
+@pytest.mark.parametrize("reference", ["1042 or 1043", "1042 or 9999"])
+def test_several_order_references_hold_before_any_stripe_call(env, reference):
+    case = run(env, claim(reference))
+    assert case["decision"]["reason"] == "ambiguous_request"
+    assert ent_count(env) == 0 and not env.stripe.creates
+
+
+def test_only_confirmed_note_writes_can_be_cited(env, monkeypatch):
+    first = run(env, claim("my last order"))
+    case_id = first["_id"]
+    pipeline.ledger.event(env.db, case_id, None, "reviewed", {"action": "deny"})
+    pipeline.ledger.event(env.db, case_id, None, "feedback", {"sent_to_cognee": False})
+    env.db.charges.update_one({"order_id": "1043"}, {"$set": {"requester_email": "ap-billing@acme-supply.com"}})
+    seen = []
+    async def capture(*args, **kwargs):
+        seen.append(kwargs["sources"])
+        return None, None
+    monkeypatch.setattr(pipeline.memory, "suggest_order", capture)
+    run(env, claim("my last order"))
+    assert seen == [{}]
+    pipeline.ledger.event(env.db, case_id, None, "feedback", {
+        "sent_to_cognee": True, "text": "'my last order' means the most recent paid order placed by the requester."})
+    run(env, claim("my last order"))
+    assert seen[-1] == {case_id: "1043"}
+
+
+def test_two_identifiers_for_same_purchase_resolve_to_one_charge(env):
+    case = run(env, claim("order 1042 (charge ch_1)"))
+    assert case["decision"]["outcome"] == "refunded"
+    assert len(env.stripe.creates) == 1 and env.stripe.creates[0]["charge"] == "ch_1"

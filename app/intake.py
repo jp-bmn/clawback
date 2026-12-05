@@ -36,6 +36,9 @@ LONG_NUMBER = re.compile(r"(?<![\w.])(?:\d[ -]?){8,18}\d(?![\w.])")  # 9-19 digi
 SHORT_NUMBER = re.compile(r"(?<!\bORD-)(?<![\w.])\d{4,8}(?![\w.])", re.I)
 # Phrases that mean "send the money somewhere". Kept narrow on purpose so a line
 # like "I paid with my bank card for order 1042" doesn't trigger a redirect flag.
+ORDER_ID = re.compile(r"\bORD-[A-Z0-9_-]*\d[A-Z0-9_-]*\b", re.I)
+NUMBERED_ORDERS = re.compile(
+    r"\borders?\s+#?(\d+)\s*(?:and|or|/)\s*(?:order\s+)?#?(\d+)\b", re.I)
 PAYOUT_PHRASE = re.compile(
     r"\b(account (?:number|no\.?|#)|acct|routing|iban|swift|bic|sort code|"
     r"wire (?:it|the|to)|new (?:bank )?account|bank account|send (?:it|the refund|the money) to)\b",
@@ -53,21 +56,26 @@ def redact(body: str) -> Redaction:
     """Redact sensitive numbers line by line. Flags payout details when a payout
     phrase and a redacted number share a line, or an IBAN appears anywhere."""
     payout = False
+    pending_account = False
     out_lines = []
     for line in body.splitlines():
-        payout_line = bool(PAYOUT_PHRASE.search(line))
+        # Bank forms often put the number on the next line, sometimes after a blank.
+        payout_label = PAYOUT_PHRASE.search(line)
+        payout_line = payout_label is not None or pending_account
+        if line.strip():
+            pending_account = bool(payout_label and re.fullmatch(
+                r"\s*(?:number|no\.?)?\s*[:#.]?\s*", line[payout_label.end():], re.I))
         if IBAN.search(line):
             payout = True
             line = IBAN.sub("[IBAN_REDACTED]", line)
         line = EMAIL.sub("[EMAIL_REDACTED]", line)
-        line, n_phone = PHONE.subn("[PHONE_REDACTED]", line)
         if payout_line:
             line, n_long = LONG_NUMBER.subn("[ACCOUNT_REDACTED]", line)
             line, n_short = SHORT_NUMBER.subn("[ACCOUNT_REDACTED]", line)
             if n_long or n_short:
                 payout = True
-        else:
-            line = LONG_NUMBER.sub("[NUMBER_REDACTED]", line)
+        line = PHONE.sub("[PHONE_REDACTED]", line)
+        line = LONG_NUMBER.sub("[NUMBER_REDACTED]", line)
         out_lines.append(line)
     return Redaction("\n".join(out_lines), payout)
 
@@ -95,7 +103,8 @@ Return JSON only. Do not decide whether a refund is owed.
 
 Fields:
 - order_ref: the order number or the customer's exact words for the order
-  (for example "my last order"). null if no order is mentioned.
+  (for example "my last order"). If the request names several orders, include
+  all of their IDs in order_ref. Never pick one. null if no order is mentioned.
 - remedy: "refund" for money back, "intro_guarantee" for the introductory money-back guarantee,
   "credit" for store credit, "unclear" otherwise.
 - amount_cents: the amount the customer asks for, in integer cents. null if none.
@@ -154,6 +163,13 @@ def extract(thread_id: str, raw_text: str, llm: LLM | None = None) -> IntakeResu
     try:
         text = (llm or _gemini)(PROMPT.format(email=red.text))
         x = _normalize(Extraction.model_validate(json.loads(text)))
+        # Preserve ambiguity when a model selects only one of several explicit order IDs.
+        explicit_orders = [m.upper() for m in ORDER_ID.findall(red.text)]
+        for pair in NUMBERED_ORDERS.findall(red.text):
+            explicit_orders.extend(pair)
+        explicit_orders = list(dict.fromkeys(explicit_orders))
+        if len(explicit_orders) > 1:
+            x.order_ref = " / ".join(explicit_orders)
         claim = Claim(
             request_id=request_id,
             thread_id=thread_id,

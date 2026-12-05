@@ -35,12 +35,15 @@ async def main():
     args = (sender, "my last order", [c["order_id"] for c in orders])
     context = dict(customer_id=customer_id,
                    paid_orders=[(c["order_id"], c["paid_at"]) for c in orders])
-    if await memory.suggest_order(*args, **context, sources=[]) != (None, None):
+    if await memory.suggest_order(*args, **context, sources={}) != (None, None):
         raise SystemExit("FAIL: a request without a reviewer source must stay ambiguous")
     if not await memory.remember_note(f"Reviewer feedback on case {case_id}: {note}",
                                       customer_id=customer_id):
         raise SystemExit("FAIL: Cognee did not store the synthetic reviewer note")
-    result = await memory.suggest_order(*args, **context, sources=[case_id])
+    events = [{"type": "feedback", "case_id": case_id, "payload": {"text": note, "sent_to_cognee": True}}]
+    sources = memory.supported_sources(events, "Tidewater Books", sender, "my last order",
+                                      context["paid_orders"], {})
+    result = await memory.suggest_order(*args, **context, sources=sources)
     if result != ("ORD-3004", f"Reviewer note on case {case_id}"):
         raise SystemExit("FAIL: recall did not identify the expected order and source")
     print("PASS: ambiguous before the note; ORD-3004 with the verified reviewer case after it")

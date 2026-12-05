@@ -19,15 +19,23 @@ def _tokens(ref: str | None) -> list[str]:
 
 
 def _find_charge(db, ref: str | None):
-    """Match digit-bearing tokens (and the raw string) against order_id and Stripe charge id."""
+    """Return the one unambiguous charge and whether multiple references conflicted."""
     if not ref:
-        return None
-    for cand in dict.fromkeys([*_tokens(ref), ref.strip()]):
-        exact = {"$regex": f"^{re.escape(cand)}$", "$options": "i"}
-        charge = db.charges.find_one({"$or": [{"order_id": exact}, {"_id": exact}]})
-        if charge:
-            return charge
-    return None
+        return None, False
+    tokens = {token.casefold() for token in _tokens(ref)}
+    candidates = tokens | {ref.strip().casefold()}
+    alternatives = "|".join(re.escape(c) for c in candidates)
+    exact = {"$regex": f"^(?:{alternatives})$", "$options": "i"}
+    matches = list(db.charges.find({"$or": [{"order_id": exact}, {"_id": exact}]}).limit(2))
+    if len(matches) > 1:
+        return None, True
+    charge = matches[0] if matches else None
+    if len(tokens) > 1:
+        # A charge ID and its merchant order ID may legitimately name one purchase.
+        aliases = {str((charge or {}).get(key, "")).casefold() for key in ("order_id", "_id")}
+        if not tokens <= aliases:
+            return None, True
+    return charge, False
 
 
 def _as_utc(value) -> datetime:
@@ -100,10 +108,13 @@ def load_facts(db, claim, now: datetime | None = None, domain_lookup=None) -> di
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(NY).date()
 
-    charge, resolution = _find_charge(db, claim.order_ref), "direct"
-    if not charge:
-        charge = _find_charge(db, claim.suggested_order_id)
+    charge, ambiguous = _find_charge(db, claim.order_ref)
+    resolution = "ambiguous" if ambiguous else "direct"
+    if not charge and not ambiguous:
+        charge, ambiguous = _find_charge(db, claim.suggested_order_id)
         resolution = "suggested" if claim.suggested_order_id else "none"
+        if ambiguous:
+            resolution = "ambiguous"
     owner_id = charge["customer_id"] if charge else None
 
     # Requester: an account this sender / portal session is verified for.
