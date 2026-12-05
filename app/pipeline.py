@@ -84,9 +84,9 @@ def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, st
             "outcome": "replayed", "reason": "replayed", "clause_id": None,
             "entitlement_id": ent.get("_id", decision.entitlement_id), "next_action": None})
     if result == "daily_budget":
-        return _held(policy, "daily_budget", "C5", amount,
+        return _held(policy, "daily_budget", "C4", amount,
                      "Review, or wait for tomorrow's budget")
-    return _held(policy, "balance_below_full", "C6", amount, "Review; no automatic partial refunds")
+    return _held(policy, "balance_below_full", "C5", amount, "Review; no automatic partial refunds")
 
 
 def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset()):
@@ -128,6 +128,8 @@ def review_case(client, db, case_id: str, action: str, reviewer: str, reason: st
     if action not in ("approve", "deny"):
         raise ReviewError("action must be approve or deny")
     decision = case.get("decision") or {}
+    if action == "deny" and decision.get("outcome") in ("refunded", "replayed"):
+        raise ReviewError("a refunded case cannot be denied; the refund is already submitted")
     ledger.event(db, case_id, decision.get("entitlement_id"), "reviewed",
                  {"action": action, "reviewer": reviewer, "reason": reason, "order_id": order_id})
     if action == "deny":
@@ -139,7 +141,9 @@ def review_case(client, db, case_id: str, action: str, reviewer: str, reason: st
         raise ReviewError(f"a {decision.get('outcome')}/{decision.get('reason')} case cannot be approved for cash")
     overrides = set(APPROVABLE[decision["reason"]])
     claim = Claim(**case["claim"])
-    update = {"remedy": "refund"}  # the reviewer is approving a refund; the amount still comes from the charge
+    # The reviewer resolves the hold, not the remedy: a "credit" request stays a credit request and
+    # can never become cash here. Only an unclear remedy is read as the refund being approved.
+    update = {"remedy": "refund"} if claim.remedy == "unclear" else {}
     if "order" in overrides:
         if not order_id:
             raise ReviewError("order_id is required to resolve this hold")

@@ -144,3 +144,61 @@ def test_lost_reply_is_unknown_then_manual_reconcile_recovers(env):
     assert len(env.stripe.refunds) == 1 and reserved(env) == 4500
     with pytest.raises(pipeline.ReviewError):  # nothing left to reconcile
         pipeline.reconcile_case(env.db, case["_id"], env.stripe)
+
+
+@pytest.fixture
+def no_cognee(monkeypatch):
+    async def none(*a):
+        return None, None
+
+    async def remembered(text):
+        return True
+
+    monkeypatch.setattr(pipeline.memory, "suggest_order", none)
+    monkeypatch.setattr(pipeline.memory, "remember_note", remembered)
+
+
+def test_approving_a_hold_never_turns_a_credit_request_into_cash(env, no_cognee):
+    case = run(env, claim("my last order", remedy="credit"))
+    assert case["decision"]["reason"] == "ambiguous_request"
+    done = pipeline.review_case(env.client, env.db, case["_id"], "approve", "rev", "it is 1042", "1042",
+                                stripe_client=env.stripe)
+    assert done["claim"]["remedy"] == "credit"
+    assert done["decision"]["outcome"] == "credit_offer_pending"
+    assert not env.stripe.creates and ent_count(env) == 0 and reserved(env) == 0
+
+
+def test_approving_an_unclear_remedy_is_read_as_the_refund_being_approved(env, no_cognee):
+    case = run(env, claim("my last order", remedy="unclear"))
+    done = pipeline.review_case(env.client, env.db, case["_id"], "approve", "rev", "it is 1042", "1042",
+                                stripe_client=env.stripe)
+    assert done["decision"]["outcome"] == "refunded" and len(env.stripe.creates) == 1
+
+
+def test_a_refunded_case_cannot_be_denied(env):
+    case = run(env, claim("1042"))
+    assert case["decision"]["outcome"] == "refunded"
+    with pytest.raises(pipeline.ReviewError):
+        pipeline.review_case(env.client, env.db, case["_id"], "deny", "rev", "changed my mind")
+    after = env.db.cases.find_one({"_id": case["_id"]})
+    assert "review" not in after
+    assert env.db.events.count_documents({"case_id": case["_id"], "type": "reviewed"}) == 0
+
+
+def test_a_held_case_can_still_be_denied(env):
+    case = run(env, claim("1044"))
+    done = pipeline.review_case(env.client, env.db, case["_id"], "deny", "rev", "no")
+    assert done["review"]["action"] == "deny" and done["decision"]["outcome"] == "held"
+
+
+def test_ledger_holds_cite_clauses_that_exist_in_the_policy(env, monkeypatch):
+    from app.policy import DEFAULT_POLICY
+
+    known = {c["id"] for c in DEFAULT_POLICY["clauses"]}
+    env.db.budget_days.update_one({"_id": merchant_day()}, {"$set": {"reserved_cents": 100_000}})
+    budget_hold = run(env, claim("1042"))["decision"]
+    assert (budget_hold["reason"], budget_hold["clause_id"]) == ("daily_budget", "C4")
+    monkeypatch.setattr(pipeline.ledger, "reserve", lambda *a, **k: "balance_below_full")
+    balance_hold = run(env, claim("1043"))["decision"]
+    assert (balance_hold["reason"], balance_hold["clause_id"]) == ("balance_below_full", "C5")
+    assert {budget_hold["clause_id"], balance_hold["clause_id"]} <= known
