@@ -25,11 +25,20 @@ def admin():
     return TestClient(create_app("admin", "http://api", upstream(calls)), follow_redirects=False), calls
 
 
-def test_static_pages_are_served(judge):
-    client, _ = judge
-    for path in ("/ui/judge/", "/ui/admin/", "/ui/portal/", "/ui/shared/dashboard.js", "/ui/shared/style.css"):
+def test_judge_serves_only_judge_assets(judge):
+    client, calls = judge
+    for path in ("/ui/judge/", "/ui/shared/dashboard.js", "/ui/shared/style.css"):
         assert client.get(path).status_code == 200, path
     assert client.get("/").headers["location"] == "/ui/judge/"
+    for path in ("/ui/admin/", "/ui/portal/", "/ui/serve.py", "/ui/DESIGN_BRIEF.md"):
+        assert client.get(path).status_code == 404, path
+    assert calls == []
+
+
+def test_private_proxy_serves_reviewer_and_portal_pages(admin):
+    client, _ = admin
+    for path in ("/ui/admin/", "/ui/portal/"):
+        assert client.get(path).status_code == 200, path
 
 
 def test_judge_forwards_only_read_routes(judge):

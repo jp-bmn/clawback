@@ -47,7 +47,9 @@ def create_app(mode: str, upstream: str | None = None, transport: httpx.AsyncBas
         admin_token = os.environ.get("ADMIN_TOKEN", "")
     admin_token = admin_token.strip() if mode == "admin" else ""
     app = FastAPI(title=f"Clawback web ({mode})")
-    app.mount("/ui", StaticFiles(directory=ROOT, html=True), name="ui")
+    directories = ("judge", "shared") if mode == "judge" else ("admin", "portal", "judge", "shared")
+    for directory in directories:
+        app.mount(f"/ui/{directory}", StaticFiles(directory=ROOT / directory, html=True), name=directory)
 
     @app.get("/", include_in_schema=False)
     def home():

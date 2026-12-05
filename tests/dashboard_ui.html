@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="module">
+// Exercise actual DOM events, delayed network replies and the application's polling callback.
+const assert = (condition, message) => { if (!condition) throw Error(message); };
+const nextTask = () => new Promise(resolve => setTimeout(resolve, 0));
+const result = document.createElement("output");
+try {
+  const page = await fetch("/web/admin/index.html").then(r => r.text());
+  document.body.replaceWith(new DOMParser().parseFromString(page, "text/html").body);
+  const original = {case_id:"original", outcome:"refunded", confirmed:{charge_id:"charge"},
+    timeline:[{type:"reserved"}], stripe_status:"pending"};
+  const replay = {...original, case_id:"replay", outcome:"replayed", original_case_id:"original", timeline:[]};
+  const old = {...original, case_id:"old", outcome:"held", reason:"ambiguous_request"};
+  const byId = {original, old, replay};
+  const calls = [];
+  let deferredOld, poll;
+  const realTimeout = window.setTimeout;
+  window.setTimeout = (fn, ms, ...args) => ms === 5000 ? (poll = fn) : realTimeout(fn, ms, ...args);
+  const json = data => ({ok: true, json: async () => structuredClone(data)});
+  window.fetch = async (path, options) => {
+    calls.push([options.method, path]);
+    if (path === "/admin/queue") return json([old, replay]);
+    if (path === "/demo/threads") return json([]);
+    if (path === "/budget/today") return json({cap_cents:100000, reserved_cents:4500});
+    if (path === "/cases/original/reconcile") return json({});
+    if (path.startsWith("/admin/receipts/")) {
+      const id = path.split("/").at(-1);
+      if (id === "old" && !deferredOld) return new Promise(resolve => {
+        deferredOld = () => resolve(json({receipt:old}));
+      });
+      return json({receipt:byId[id]});
+    }
+    throw Error("Unexpected request " + path);
+  };
+  await import("/web/shared/dashboard.js");
+  await nextTask();
+  const rows = () => document.querySelectorAll("#queue tbody tr");
+  const button = text => [...document.querySelectorAll("#detail button")].find(b => b.textContent === text);
+  rows()[0].click();
+  rows()[1].click();
+  await nextTask();
+  deferredOld();
+  await nextTask();
+  assert(document.querySelector("#detail").textContent.includes("case replay "), "stale receipt won");
+  assert(!button("Record review"), "stale reviewer controls survived selection");
+  assert(button("Refresh Stripe status"), "pending refund cannot be refreshed");
+  button("Refresh Stripe status").click();
+  await nextTask();
+  assert(calls.some(([m,p]) => m === "POST" && p === "/cases/original/reconcile"), "refreshed wrong case");
+
+  replay.stripe_status = "succeeded";
+  await poll();
+  assert(!button("Refresh Stripe status"), "poll kept controls for a settled refund");
+  const before = calls.length;
+  button("Compare with the original refund").click();
+  await nextTask();
+  assert(calls.slice(before).map(([,p])=>p).join() === "/admin/receipts/original,/admin/receipts/replay", "comparison scanned queue");
+  assert(!document.querySelector("#detail").textContent.includes("Replay confirmed."), "missing IDs were called a confirmed refund");
+  original.stripe_refund_id = replay.stripe_refund_id = "re_fixture";
+  button("Close").click();
+  await nextTask();
+  button("Compare with the original refund").click();
+  await nextTask();
+  assert(document.querySelector("#detail").textContent.includes("Replay confirmed."), "matching IDs were ignored");
+  rows()[0].click();
+  await nextTask();
+  assert(button("Record review"), "held case lost review controls");
+  old.review_action = "deny";
+  await poll();
+  assert(!button("Record review") && document.querySelector("#detail").textContent.includes("Review is closed"), "denied case reopened");
+  result.textContent = "PASS";
+} catch (e) {
+  result.textContent = String(e.stack || e);
+} finally {
+  document.body.replaceChildren(result);
+}
+</script>
