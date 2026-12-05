@@ -15,6 +15,7 @@ to apply. `ensure_schema()` and `ensure_budget_day()` work unchanged on Atlas.
 
 CLI: `python -m app.db` (needs MONGODB_URI_ADMIN, MONGODB_APP_PASSWORD, MONGODB_JUDGE_PASSWORD).
 """
+import argparse
 import os
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -179,13 +180,17 @@ def setup_users(admin_db_or_client, db_name: str, app_password: str, judge_passw
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--schema-only", action="store_true",
+                        help="Initialize collections, validators, indexes, policy and budget; manage users separately.")
+    args = parser.parse_args()
     load_dotenv()
     uri = os.environ.get("MONGODB_URI_ADMIN")
     if not uri:
         raise SystemExit("MONGODB_URI_ADMIN is not set (an admin connection string)")
     app_pw = os.environ.get("MONGODB_APP_PASSWORD")
     judge_pw = os.environ.get("MONGODB_JUDGE_PASSWORD")
-    if not (app_pw and judge_pw):
+    if not args.schema_only and not (app_pw and judge_pw):
         raise SystemExit("MONGODB_APP_PASSWORD and MONGODB_JUDGE_PASSWORD must be set")
     client = MongoClient(uri)
     db = get_db(client)
@@ -194,6 +199,8 @@ def main() -> None:
     day = merchant_day()
     ensure_budget_day(db, day)
     print(f"[{db.name}] budget day {day} ensured")
+    if args.schema_only:
+        return
     setup_users(client, db.name, app_pw, judge_pw)
     print(f"[{db.name}] roles and users clawback_app, clawback_judge ensured "
           "(on Atlas create the custom roles in the UI; role changes can take ~30 s)")

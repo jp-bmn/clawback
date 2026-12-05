@@ -166,3 +166,12 @@ def test_judge_probe_propagates_non_authorization_errors(db, monkeypatch):
     monkeypatch.setattr(type(db.cases), "insert_one", validation_failure)
     with pytest.raises(OperationFailure, match="validation failed"):
         judge_is_read_only(db.client, db, wait_s=0)
+
+
+def test_atlas_error_only_counts_as_denial_for_an_explicit_authorization_error():
+    from pymongo.errors import OperationFailure
+    from app.setup_check import _unauthorized
+
+    denied = {"codeName": "AtlasError", "errmsg": "user is not allowed to do action [insert] on [clawback.cases]"}
+    assert _unauthorized(OperationFailure("denied", 8000, denied))
+    assert not _unauthorized(OperationFailure("atlas error", 8000, {"codeName": "AtlasError", "errmsg": "other error"}))
