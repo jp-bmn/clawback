@@ -12,14 +12,16 @@ export function answers(r) {
   switch (r.outcome) {
     case "refunded":
       owed = { text: `Yes${clause}.`, tone: "ok" };
-      may = { text: "Yes. Within the $200 per-refund and $1,000 daily limits.", tone: "ok" };
+      may = { text: "Yes. The rules authorized this refund.", tone: "ok" };
       break;
     case "replayed":
       owed = { text: "Yes. An entitlement already exists for this charge.", tone: "info" };
-      may = { text: "Already issued. No second refund is made.", tone: "info" };
+      may = { text: "Use the existing entitlement. No second refund is made.", tone: "info" };
       break;
     case "credit_offer_pending":
-      owed = { text: `Not in cash. Gold customer in the credit-offer window${clause}.`, tone: "neutral" };
+      owed = r.reason === "credit_requested"
+        ? { text: "The customer requested credit. The cash window is still open.", tone: "info" }
+        : { text: `Gold customer in the credit-offer window${clause}.`, tone: "neutral" };
       may = { text: "No. A reviewer decides on the credit offer; nothing is issued.", tone: "warn" };
       break;
     case "no_cash_entitlement":

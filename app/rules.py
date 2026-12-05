@@ -6,7 +6,7 @@ Model confidence and risk scores are never inputs.
 """
 import re
 
-from app.models import Claim, Decision
+from app.models import Claim, Decision, recorded_cents
 
 # Domain look-alike thresholds (not in the policy file).
 DOMAIN_MAX_EDIT_DISTANCE = 2
@@ -19,7 +19,7 @@ def decide(
     lim = policy["limits"]
     charge = facts.get("charge")
     customer = facts.get("customer")
-    charge_amount = (charge or {}).get("amount_cents") or 0
+    charge_amount = recorded_cents((charge or {}).get("amount_cents")) or 0
     notes: list[str] = []
 
     def out(outcome, reason, clause_id=None, amount=None, entitlement_id=None, next_action=None):
@@ -77,8 +77,11 @@ def decide(
         or charge.get("customer_id") != customer.get("_id")
     ):
         return held("charge_unverified", None, "Check the charge in Stripe")
-    if charge.get("disputed"):
+    if charge.get("disputed") is True:
         return held("disputed", None, "Check the charge in Stripe")
+
+    if charge.get("disputed") is not False:
+        return held("charge_unverified", None, "Check the charge in Stripe")
 
     # 5. One refund per charge; intro guarantee once per card.
     existing = facts.get("existing_entitlement")
@@ -117,7 +120,10 @@ def decide(
         return out("no_cash_entitlement", "outside_cash_window", "C1")
 
     # 7. Always the full charge amount, never a partial.
-    remaining = charge_amount - (charge.get("refunded_cents") or 0)
+    refunded = recorded_cents(charge.get("refunded_cents"))
+    if charge_amount <= 0 or refunded is None or refunded > charge_amount:
+        return held("charge_unverified", None, "Check the charge in Stripe")
+    remaining = charge_amount - refunded
     if remaining < charge_amount or (
         claim.amount_cents is not None and claim.amount_cents != charge_amount
     ):

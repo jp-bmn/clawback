@@ -45,7 +45,7 @@ function confirmed(r) {
     ["Order", c.order_id],
     ["Charge", c.charge_id],
     ["Charge amount", c.charge_amount_cents == null ? "—" : usd(c.charge_amount_cents)],
-    ["Already refunded", usd(c.refunded_cents)],
+    ["Already refunded", c.refunded_cents == null ? "—" : usd(c.refunded_cents)],
     ["Remaining at decision", c.remaining_cents == null ? "—" : usd(c.remaining_cents)],
     ["Paid", c.paid_at ? String(c.paid_at).slice(0, 10) : "—"],
     ["Disputed", yesNo(c.disputed)],
@@ -70,7 +70,6 @@ function stripeBlock(r) {
   ]);
 }
 
-// The receipt's budget is today's live figure, not a snapshot taken at decision time.
 function budgetBlock(r) {
   const b = r.budget;
   if (!b) return h("div", { class: "mute" }, "Budget position not available.");
@@ -107,12 +106,16 @@ export function renderReceipt(r) {
       h("span", { class: "amt" }, usd(r.amount_cents))),
     h("div", { class: "mute mono", style: "margin-top:4px" },
       `case ${r.case_id} · thread ${r.thread_id} · policy ${r.policy_version || "—"}${r.clause_id ? ` · clause ${r.clause_id}` : ""}`),
-    next, ok,
+    h("div", { class: "answers" }, answers(r).map((a) =>
+      h("div", { class: `answer t-${a.tone}` }, h("div", { class: "q" }, a.q), h("div", { class: "a" }, a.text)))),
+    next,
     ...(r.notes || []).map(note => h("div", { class: "callout" }, note)),
-    h("div", { class: "grid3", style: "margin-top:12px" }, said(r), suggested(r), confirmed(r)),
+    stripeState(r),
+    h("div", { class: "grid2", style: "margin-top:12px" }, said(r), confirmed(r)),
+    suggestion(r),
     h("div", { class: "grid2", style: "margin-top:14px" },
       h("div", null, h("h3", null, "Stripe"), stripeBlock(r)),
-      h("div", null, h("h3", null, "Daily budget now"), budgetBlock(r))),
+      h("div", null, h("h3", null, "Budget after this case"), budgetBlock(r))),
     h("details", { class: "timeline-box" },
       h("summary", null, `Timeline (${r.timeline?.length ?? 0} events)`),
       r.timeline?.length

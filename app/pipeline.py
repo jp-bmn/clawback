@@ -64,8 +64,9 @@ def storable_facts(facts: dict) -> dict:
     return out
 
 
-def _held(policy: dict, reason: str, clause: str | None, amount: int, next_action: str) -> Decision:
-    return Decision(outcome="held", reason=reason, clause_id=clause, policy_version=policy["version"],
+def _held(policy: dict | None, reason: str, clause: str | None, amount: int, next_action: str) -> Decision:
+    version = (policy or {}).get("version", "unavailable")
+    return Decision(outcome="held", reason=reason, clause_id=clause, policy_version=version,
                     amount_cents=amount, entitlement_id=None, next_action=next_action)
 
 
@@ -79,8 +80,18 @@ def suggest_for_vague_order(db, claim: Claim) -> Claim:
     cust = db.customers.find_one({"verified_requesters": claim.sender_email.lower()})
     if not cust:
         return claim
-    order_ids = [c["order_id"] for c in db.charges.find({"customer_id": cust["_id"]}) if c.get("order_id")]
-    order_id, source = asyncio.run(memory.suggest_order(claim.sender_email, claim.order_ref, order_ids))
+    charges = list(db.charges.find({"customer_id": cust["_id"]},
+                                  {"order_id": 1, "paid_at": 1, "requester_email": 1}))
+    order_ids = [c["order_id"] for c in charges if c.get("order_id")]
+    paid_orders = [(c["order_id"], str(c["paid_at"])) for c in charges
+                   if c.get("order_id") and c.get("paid_at")
+                   and (c.get("requester_email") or "").lower() == claim.sender_email.lower()]
+    cases = db.cases.distinct("_id", {"facts.customer._id": cust["_id"]})
+    sources = db.events.distinct("case_id", {
+        "case_id": {"$in": cases}, "type": {"$in": ["reviewed", "feedback"]}})
+    order_id, source = asyncio.run(memory.suggest_order(
+        claim.sender_email, claim.order_ref, order_ids, customer_id=cust["_id"],
+        paid_orders=paid_orders, sources=sources))
     if order_id:
         return claim.model_copy(update={"suggested_order_id": order_id, "suggestion_source": source})
     return claim
@@ -113,6 +124,8 @@ def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, st
         return decision.model_copy(update={
             "outcome": "replayed", "reason": "replayed", "clause_id": None,
             "entitlement_id": ent.get("_id", decision.entitlement_id), "next_action": None})
+    if result in ("disputed", "charge_unverified"):
+        return _held(policy, result, None, amount, "Check the charge in Stripe")
     if result == "daily_budget":
         return _held(policy, "daily_budget", "C4", amount,
                      "Review, or wait for tomorrow's budget")
@@ -137,8 +150,9 @@ def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset(
         decision = final
     if decision.outcome != "refunded":
         day = merchant_day()
-        budget = db.budget_days.find_one({"_id": day}) or {
-            "_id": day, "reserved_cents": 0, "cap_cents": policy["limits"]["per_day_cents"]}
+        budget = db.budget_days.find_one({"_id": day})
+        if budget is None and policy is not None:
+            budget = {"_id": day, "reserved_cents": 0, "cap_cents": policy["limits"]["per_day_cents"]}
         facts["decision_budget"] = budget
     return facts, decision
 
@@ -223,7 +237,7 @@ def review_case(client, db, case_id: str, action: str, reviewer: str, reason: st
     if order_id and claim.sender_email and claim.order_ref:
         note = (f"Reviewer note on case {case_id}: when {claim.sender_email} says "
                 f"'{case['claim'].get('order_ref')}', they mean order {order_id}.")
-        asyncio.run(memory.remember_note(note))
+        asyncio.run(memory.remember_note(note, customer_id=(facts.get("customer") or {}).get("_id", "")))
     return db.cases.find_one({"_id": case_id})
 
 
@@ -243,7 +257,9 @@ def record_feedback(db, case_id: str, reviewer: str, text: str) -> dict:
     case = db.cases.find_one({"_id": case_id})
     if not case:
         raise KeyError(case_id)
-    sent = asyncio.run(memory.remember_note(f"Reviewer feedback on case {case_id}: {text}"))
+    customer = (case.get("facts") or {}).get("customer") or {}
+    sent = asyncio.run(memory.remember_note(
+        f"Reviewer feedback on case {case_id}: {text}", customer_id=customer.get("_id", "")))
     ledger.event(db, case_id, (case.get("decision") or {}).get("entitlement_id"), "feedback",
                  {"reviewer": reviewer, "text": text, "sent_to_cognee": sent})
     return case

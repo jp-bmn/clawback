@@ -33,6 +33,13 @@ from typing import Literal
 from pydantic import BaseModel
 
 
+def recorded_cents(value: object) -> int | None:
+    """Read nonnegative integer cents from a stored value, including BSON Int64."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
 class Claim(BaseModel):
     """What the customer SAID. Gemini output, untrusted."""
 

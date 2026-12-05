@@ -43,7 +43,9 @@ def create_app(mode: str, upstream: str | None = None, transport: httpx.AsyncBas
     if mode not in DEFAULTS:
         raise ValueError("mode must be 'judge' or 'admin'")
     base = (upstream or DEFAULTS[mode][0]).rstrip("/")
-    admin_token = os.environ.get("ADMIN_TOKEN", "").strip() if mode == "admin" else ""
+    if admin_token is None:
+        admin_token = os.environ.get("ADMIN_TOKEN", "")
+    admin_token = admin_token.strip() if mode == "admin" else ""
     app = FastAPI(title=f"Clawback web ({mode})")
     app.mount("/ui", StaticFiles(directory=ROOT, html=True), name="ui")
 
@@ -69,8 +71,6 @@ def create_app(mode: str, upstream: str | None = None, transport: httpx.AsyncBas
         headers = {"X-Admin-Token": admin_token} if admin_token else {}
         if request.headers.get("content-type"):
             headers["content-type"] = request.headers["content-type"]
-        if token:
-            headers["x-admin-token"] = token
         async with httpx.AsyncClient(timeout=60, transport=transport) as client:
             try:
                 r = await client.request(request.method, base + full, params=request.query_params,

@@ -27,6 +27,14 @@ def test_refund_with_stripe_result():
     assert r.budget["remaining_cents"] == 95500
 
 
+def test_missing_or_malformed_charge_state_is_unknown_on_receipt():
+    for charge in ({"amount_cents": 4500}, {"amount_cents": 4500, "refunded_cents": "0", "disputed": 0}):
+        confirmed = build_receipt({"facts": {"charge": charge}}, []).confirmed
+        assert confirmed["refunded_cents"] is None
+        assert confirmed["remaining_cents"] is None
+        assert confirmed["disputed"] is None
+
+
 def test_never_invents_a_stripe_result():
     r = build_receipt(CASE, [{"type": "reserved", "at": "1"}])
     assert r.stripe_status == "unknown" and r.stripe_refund_id is None
