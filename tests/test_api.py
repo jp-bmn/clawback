@@ -159,3 +159,15 @@ def test_results_use_sample_median_and_nearest_rank_p95(env, samples, middle, p9
     api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
     timing = api.get("/admin/results").json()["decision_time"]
     assert (timing["median_ms"], timing["p95_ms"]) == (middle, p95)
+
+
+def test_sanitize_legacy_cases_preserves_the_ledger_and_can_be_repeated(env):
+    from app.sanitize_cases import sanitize_cases
+
+    case = run(env, claim("1042"))
+    env.db.cases.update_one({"_id": case["_id"]}, {"$set": {
+        "facts.customer.billing_contact": "sensitive", "facts.charge.requester_email": "sensitive"}})
+    assert sanitize_cases(env.db) == 1
+    assert sanitize_cases(env.db) == 0
+    assert env.db.cases.find_one({"_id": case["_id"]}) == case
+    assert env.db.customers.find_one({"_id": "cus_acme"})["billing_contact"]
