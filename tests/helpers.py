@@ -25,6 +25,12 @@ def user_client(db_name, user, password):
     return MongoClient(uri, serverSelectionTimeoutMS=5000)
 
 
+def setup_roles_db(admin_client, db_name, app_pw="app-pw-test", judge_pw="judge-pw-test"):
+    from app.db import setup_users
+
+    setup_users(admin_client, db_name, app_pw, judge_pw)
+
+
 def eventually(fn, timeout=10):
     """Role grants can lag a moment (Atlas: ~30 s)."""
     deadline = time.time() + timeout
