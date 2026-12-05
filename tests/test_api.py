@@ -99,3 +99,35 @@ def test_judge_app_works_with_the_real_read_only_user(env):
     with pytest.raises(Exception):
         judge_client[env.db.name].cases.update_one({"_id": case["_id"]}, {"$set": {"x": 1}})
 
+
+
+def test_stored_cases_hold_no_private_customer_data_but_the_admin_receipt_still_has_the_contact(env):
+    """The judge database user reads `cases`, so the billing contact (and the other private
+    customer fields) must not be stored there; only the admin read path re-attaches the contact."""
+    from app import pipeline
+
+    case = run(env, claim("1042"))
+    stored = json.dumps(env.db.cases.find_one({"_id": case["_id"]}), default=str)
+    for secret in ("cfo@acme-supply.com", "fp_acme", "verified_requesters", "known_domains"):
+        assert secret not in stored
+    assert env.db.cases.find_one({"_id": case["_id"]})["facts"]["customer"] == {
+        "_id": "cus_acme", "name": "Acme Supply", "tier": "standard"}
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    admin = api.get(f"/admin/receipts/{case['_id']}").json()["receipt"]
+    assert admin["confirmed"]["billing_contact"] == "cfo@acme-supply.com"
+    # and a reviewer approving a hold keeps the stored facts private too
+    held = run(env, claim("1043", new_destination_requested=True))
+    pipeline.review_case(env.client, env.db, held["_id"], "approve", "rev", "verified by phone", stripe_client=env.stripe)
+    assert "cfo@acme-supply.com" not in json.dumps(env.db.cases.find_one({"_id": held["_id"]}), default=str)
+
+
+def test_judge_user_cannot_read_the_billing_contact_anywhere_it_can_read(env):
+    from helpers import eventually, setup_roles_db, user_client
+
+    case = run(env, claim("1042"))
+    setup_roles_db(env.client, env.db.name)
+    judge = user_client(env.db.name, "clawback_judge", "judge-pw-test")[env.db.name]
+    seen = eventually(lambda: [json.dumps(d, default=str) for c in ("cases", "events", "budget_days")
+                               for d in judge[c].find()])
+    assert seen and not any("cfo@acme-supply.com" in s or "fp_acme" in s for s in seen)
+    assert case["_id"] in " ".join(seen)

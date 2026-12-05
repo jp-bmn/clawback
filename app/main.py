@@ -51,14 +51,25 @@ def _clean(doc: dict | None):
     return jsonable_encoder({k: v for k, v in doc.items() if k != "_id" or isinstance(v, str)})
 
 
-def _receipt(db, case: dict):
+def _with_billing_contact(db, case: dict) -> dict:
+    """Admin only: cases don't store the billing contact (the judge database user can read
+    `cases`), so look it up from `customers` for the receipt a reviewer needs."""
+    cust_id = ((case.get("facts") or {}).get("customer") or {}).get("_id")
+    cust = db.customers.find_one({"_id": cust_id}, {"billing_contact": 1}) if cust_id else None
+    if not cust or not cust.get("billing_contact"):
+        return case
+    facts = {**case["facts"], "customer": {**case["facts"]["customer"], "billing_contact": cust["billing_contact"]}}
+    return {**case, "facts": facts}
+
+
+def _receipt(db, case: dict, admin: bool = False):
     events = list(db.events.find({"case_id": case["_id"]}, {"_id": 0}))
     budget = db.budget_days.find_one({"_id": merchant_day()})
-    return build_receipt(case, events, budget)
+    return build_receipt(_with_billing_contact(db, case) if admin else case, events, budget)
 
 
-def _case_view(db, case: dict, redact: bool = False) -> dict:
-    r = _receipt(db, case)
+def _case_view(db, case: dict, redact: bool = False, admin: bool = False) -> dict:
+    r = _receipt(db, case, admin=admin)
     return {"case": None if redact else _clean(case),
             "receipt": jsonable_encoder(judge_view(r) if redact else r.model_dump())}
 
@@ -152,7 +163,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         res = intake.extract(body.thread_id, body.raw_text, deps.llm)
         proposal = {"remedy": res.claim.remedy, "extraction_ok": res.extraction_ok, "error": res.error}
         case = pipeline.process_claim(deps.client, deps.db, res.claim, proposal, deps.stripe_client)
-        out = _case_view(deps.db, case)
+        out = _case_view(deps.db, case, admin=True)
         out["decision_ms"] = round((time.perf_counter() - t0) * 1000)
         return out
 
@@ -192,7 +203,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     @api.get("/admin/receipts/{case_id}")
     def admin_receipt(case_id: str):
-        return _case_view(deps.db, load_case(case_id))
+        return _case_view(deps.db, load_case(case_id), admin=True)
 
     @api.get("/budget/today")
     def budget_today():
@@ -206,7 +217,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
             case = pipeline.reconcile_case(deps.db, case_id, deps.stripe_client)
         except pipeline.ReviewError as e:
             raise HTTPException(409, str(e))
-        return _case_view(deps.db, case)
+        return _case_view(deps.db, case, admin=True)
 
     @api.post("/cases/{case_id}/review")
     def review(case_id: str, body: ReviewIn):
@@ -217,7 +228,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
             raise HTTPException(404, "case not found")
         except pipeline.ReviewError as e:
             raise HTTPException(409, str(e))
-        return _case_view(deps.db, case)
+        return _case_view(deps.db, case, admin=True)
 
     @api.post("/cases/{case_id}/feedback")
     def feedback(case_id: str, body: FeedbackIn):
@@ -225,7 +236,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
             case = pipeline.record_feedback(deps.db, case_id, body.reviewer, body.text)
         except KeyError:
             raise HTTPException(404, "case not found")
-        return _case_view(deps.db, case)
+        return _case_view(deps.db, case, admin=True)
 
     return api
 
