@@ -177,7 +177,9 @@ def test_loader_seeds_the_database(world):
         "_id": merchant_day(), "reserved_cents": 0, "cap_cents": 100_000}
     assert world.db.policies.find_one({"_id": "v1"})["clauses"][0]["id"] == "C1"
     assert world.db.entitlements.count_documents({}) == 0 and world.db.cases.count_documents({}) == 0
-    assert world.charge("ORD-1001")["_id"].endswith("ORD-1001")
+    charges = seed_load.read("charges.json")
+    expected = next(c["_id"] for c in charges if c["order_id"] == "ORD-1001")
+    assert world.charge("ORD-1001")["_id"] == expected
 
 
 # --------------------------------------------------------------------------- answer key, per thread

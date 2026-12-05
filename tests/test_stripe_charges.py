@@ -2,7 +2,9 @@
 import json
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -20,6 +22,7 @@ class FakeStripe:
         self.by_key = {}
         self.charge_as_id = charge_as_id
         self.fp_on_pm_only = fp_on_pm_only
+        self.refund_status = "succeeded"
         self.charges = {}
         self.PaymentIntent = self.Charge = self.Refund = self.PaymentMethod = self
 
@@ -34,7 +37,7 @@ class FakeStripe:
     def create(self, **kw):
         key = kw["idempotency_key"]
         if "charge" in kw:  # Refund.create
-            return self._once("refund", key, lambda: {"id": f"re_{len(self.by_key)}", **kw})
+            return self._once("refund", key, lambda: {"id": f"re_{len(self.by_key)}", "status": self.refund_status, **kw})
         n = len(self.by_key)
         token = kw["payment_method"]
         charge = {"id": f"ch_{n}", "payment_method": f"pm_{n}", "token": token}
@@ -52,6 +55,8 @@ class FakeStripe:
 
     def retrieve(self, id_):  # Charge.retrieve / PaymentMethod.retrieve
         self.calls.append(("retrieve", id_))
+        if id_.startswith("re_"):
+            return {"id": id_, "status": self.refund_status}
         if id_.startswith("ch_"):
             return self.charges[id_]
         token = next(c["token"] for c in self.charges.values() if c["payment_method"] == id_)
@@ -446,12 +451,11 @@ def load_module():
     return mod
 
 
-def run_apply(seed_dir, fake, *extra, out=None):
-    return sc.main(
-        [f"--charges={seed_dir / 'charges.json'}", f"--customers={seed_dir / 'customers.json'}",
-         f"--out={out or seed_dir.parent / 'ids.json'}", "--apply-seed", *extra],
-        client=fake,
-    )
+def run_apply(seed_dir, fake, *extra, out=None, check_db=False):
+    args = [f"--charges={seed_dir / 'charges.json'}", f"--customers={seed_dir / 'customers.json'}",
+            f"--out={out or seed_dir.parent / 'ids.json'}", "--apply-seed", *extra]
+    with nullcontext() if check_db else patch.object(sc, "check_target"):
+        return sc.main(args, client=fake)
 
 
 def test_apply_seed_on_real_seed_copy_still_passes_the_loader(tmp_path, monkeypatch):
@@ -563,3 +567,60 @@ def test_apply_seed_with_live_key_refused_and_seed_untouched(tmp_path, monkeypat
     fake = FakeStripe()
     assert run_apply(seed_dir, fake) == 2 and fake.calls == []
     assert {p.name: p.read_bytes() for p in seed_dir.glob("*.json")} == before
+
+@pytest.mark.parametrize("status", ["failed", "pending", "requires_action", None])
+def test_unsuccessful_prior_refund_keeps_fixture_files(tmp_path, monkeypatch, status):
+    seed_dir = copy_real_seed(tmp_path)
+    charges = seed_dir / "charges.json"
+    original = charges.read_bytes()
+    fake = FakeStripe()
+    fake.refund_status = status
+    monkeypatch.setenv("STRIPE_SECRET_KEY", SECRET)
+    assert run_apply(seed_dir, fake) == 1
+    assert charges.read_bytes() == original
+    assert not (tmp_path / "ids.json").exists()
+
+
+def test_preseeded_workspace_preserves_charge_and_ledger(db, tmp_path, monkeypatch):
+    from conftest import TEST_URI
+    from data.seed import load
+
+    seed_dir = copy_real_seed(tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", SECRET)
+    monkeypatch.setenv("MONGODB_URI_APP", TEST_URI)
+    monkeypatch.setenv("MONGODB_DB", db.name)
+    charges = seed_dir / "charges.json"
+    original = charges.read_bytes()
+    docs = load.build(*(load.read(name) for name in ("merchant.json", "policy_v1.json", "customers.json",
+                                                     "charges.json")), load.read_threads(), load.read("domain_fixtures.json"))
+    load.write(db, docs)
+    charge = docs["charges"][0]
+    db.events.insert_one({"charge_id": charge["_id"], "type": "reserved"})
+    fake = FakeStripe()
+    assert run_apply(seed_dir, fake, "--force", check_db=True) == 1
+    assert fake.calls == [] and charges.read_bytes() == original
+    charge["_id"] = "ch_opaque"
+    with pytest.raises(load.ChargeIdentityConflict):
+        load.write(db, docs)
+    saved = list(db.charges.find({"order_id": charge["order_id"]}))
+    assert len(saved) == 1 and saved[0]["_id"] == db.events.find_one({"type": "reserved"})["charge_id"]
+
+
+def test_reload_provisioned_seed_keeps_one_charge_per_order(db, tmp_path, monkeypatch):
+    from conftest import TEST_URI
+    from data.seed import load
+
+    seed_dir = copy_real_seed(tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", SECRET)
+    monkeypatch.setenv("MONGODB_URI_APP", TEST_URI)
+    monkeypatch.setenv("MONGODB_DB", db.name)
+    monkeypatch.setattr(load, "SEED_DIR", seed_dir)
+    monkeypatch.setattr(sys, "argv", ["load.py"])
+    fake = FakeStripe()
+    for _ in range(2):
+        assert run_apply(seed_dir, fake, check_db=True) == 0
+        assert load.main() == 0
+    actual = {c["order_id"]: c["_id"] for c in db.charges.find()}
+    expected = {c["order_id"]: c["_id"] for c in load.read("charges.json")}
+    assert actual == expected and db.charges.count_documents({}) == len(expected)
+    assert all(charge.startswith("ch_") for charge in actual.values())

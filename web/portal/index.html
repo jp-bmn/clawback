@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clawback · customer portal</title>
+<link rel="stylesheet" href="../shared/style.css">
+</head>
+<body data-mode="portal">
+<header class="top">
+  <h1>Clawback</h1><span class="mode">Customer portal · private · port 8000 only</span>
+  <nav><a href="../admin/">Reviewer</a><a class="on" href="../portal/">Customer portal</a></nav>
+</header>
+<main class="single">
+  <section>
+    <div class="card">
+      <h2>Request a refund</h2>
+      <form class="f" id="form">
+        <label>Customer<select id="customer" required></select></label>
+        <label>Order<select id="order" required></select></label>
+        <label>What would you like?
+          <select id="remedy">
+            <option value="refund">Refund to my original payment method</option>
+            <option value="credit">Store credit</option>
+            <option value="intro_guarantee">Introductory guarantee</option>
+          </select>
+        </label>
+        <label>Message (optional)<textarea id="message" style="min-height:70px;font-family:inherit" maxlength="300"></textarea></label>
+        <div class="row"><button type="submit" id="submit">Submit request</button></div>
+        <div class="msg" id="msg"></div>
+      </form>
+    </div>
+    <div id="result"></div>
+    <div class="card"><h2>Your requests</h2><div id="history"></div></div>
+  </section>
+</main>
+<script type="module" src="./portal.js"></script>
+</body>
+</html>

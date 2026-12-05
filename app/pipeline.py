@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import uuid
 from datetime import datetime, timezone
+from statistics import median
 
 from app import ledger, memory
 from app.db import ensure_budget_day, merchant_day
@@ -136,8 +138,11 @@ def _fail_closed(db, case_id, policy, error: Exception):
     return {}, d
 
 
-def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe_client=None) -> dict:
-    """Run one claim end to end and return the stored case."""
+def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe_client=None,
+                  started: float | None = None) -> dict:
+    """Run one claim end to end and return the stored case. `started` is a perf_counter() reading
+    taken before intake, so decision_ms covers the whole request, not just the rules."""
+    t0 = started if started is not None else time.perf_counter()
     policy = load_policy(db)
     claim = suggest_for_vague_order(db, claim)
     case_id = uuid.uuid4().hex
@@ -151,7 +156,8 @@ def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe
     except Exception as e:  # fail closed: a hold, never a guess
         facts, decision = _fail_closed(db, case_id, policy, e)
     db.cases.update_one({"_id": case_id}, {"$set": {
-        "facts": storable_facts(facts), "decision": decision.model_dump()}})
+        "facts": storable_facts(facts), "decision": decision.model_dump(),
+        "decision_ms": round((time.perf_counter() - t0) * 1000)}})
     return db.cases.find_one({"_id": case_id})
 
 
@@ -219,3 +225,29 @@ def record_feedback(db, case_id: str, reviewer: str, text: str) -> dict:
     ledger.event(db, case_id, (case.get("decision") or {}).get("entitlement_id"), "feedback",
                  {"reviewer": reviewer, "text": text, "sent_to_cognee": sent})
     return case
+
+
+def results(db) -> dict:
+    """Observed numbers for the submission: cases by outcome and reason, the Stripe statuses
+    actually stored, and measured time to decision. Reads only; invents nothing."""
+    cases = list(db.cases.find({}, {"decision": 1, "decision_ms": 1, "claim.channel": 1}))
+    by_outcome, by_reason, by_channel = {}, {}, {}
+    for c in cases:
+        d = c.get("decision") or {}
+        outcome = d.get("outcome", "undecided")
+        by_outcome[outcome] = by_outcome.get(outcome, 0) + 1
+        key = f'{outcome}/{d.get("reason", "-")}'
+        by_reason[key] = by_reason.get(key, 0) + 1
+        ch = (c.get("claim") or {}).get("channel", "email")
+        by_channel[ch] = by_channel.get(ch, 0) + 1
+    statuses = {r["_id"]: r["n"] for r in db.entitlements.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
+    ms = sorted(c["decision_ms"] for c in cases if isinstance(c.get("decision_ms"), int))
+    timing = None
+    if ms:
+        p95_rank = (95 * len(ms) + 99) // 100  # nearest rank, one-based
+        timing = {"n": len(ms), "median_ms": median(ms), "p95_ms": ms[p95_rank - 1], "max_ms": ms[-1],
+                  "mean_ms": round(sum(ms) / len(ms)), "under_10s": sum(1 for m in ms if m < 10_000)}
+    return {"cases": len(cases), "by_outcome": by_outcome, "by_outcome_reason": by_reason,
+            "by_channel": by_channel, "entitlement_status": statuses,
+            "refund_ids_recorded": db.entitlements.count_documents({"stripe_refund_id": {"$exists": True, "$ne": None}}),
+            "decision_time": timing}
