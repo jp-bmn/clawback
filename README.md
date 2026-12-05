@@ -195,7 +195,7 @@ python -m pytest tests/test_seed_acceptance.py tests/test_api.py tests/test_web_
 
 ### Verified test run (December 5, 2026)
 
-All **445 tests passed in 134.36 seconds** on the tree merged as `fe4650e` using Python 3.12.16, pytest 9.2.0, and an authenticated local MongoDB 8.3.3 replica set. One dependency warned about Starlette TestClient’s use of httpx. The suite exercises the database roles, transaction races, missing charge state and all three demo stages. External payment and model responses in these tests use fixtures. The seed loader also passed `python data/seed/load.py --dry-run`.
+All **445 tests passed in 134.36 seconds** on the tree merged as `fe4650e` using Python 3.12.16, pytest 9.2.0, and an authenticated local MongoDB 8.3.3 replica set. One dependency warned about Starlette TestClient’s use of httpx. A separate run on a fresh authenticated local replica set inside Coder passed all 445 tests in 115.46 seconds with 13 warnings. The suite exercises the database roles, transaction races, missing charge state and all three demo stages. External payment and model responses in these tests use fixtures. The seed loader also passed `python data/seed/load.py --dry-run`.
 
 ## Results
 
