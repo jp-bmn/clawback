@@ -78,11 +78,11 @@ class FakeCognee:
     def __init__(self, db):
         self.db, self.notes = db, []
 
-    async def remember_note(self, text):
+    async def remember_note(self, text, **kwargs):
         self.notes.append(text)
         return True
 
-    async def suggest_order(self, sender, ref, order_ids):
+    async def suggest_order(self, sender, ref, order_ids, **kwargs):
         recalled = [n for n in self.notes if ref.lower() in n.lower() or sender in n]
         named = {o for n in recalled for o in order_ids if o in n}
         if len(named) == 1:
@@ -391,7 +391,7 @@ def test_vague_second_without_the_note_stays_held(world):
 
 def test_a_suggestion_for_someone_elses_order_is_not_refunded(world, monkeypatch):
     """Cognee suggests, the records confirm: a note naming another customer's order pays nothing."""
-    async def bogus(sender, ref, order_ids):
+    async def bogus(sender, ref, order_ids, **kwargs):
         return "ORD-1001", "a wrong note"  # an Acme order
 
     monkeypatch.setattr(pipeline.memory, "suggest_order", bogus)
