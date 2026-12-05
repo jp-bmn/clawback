@@ -18,7 +18,6 @@ from app.db import ensure_budget_day, merchant_day
 from app.execute import execute
 from app.facts import load_facts
 from app.models import Claim, Decision
-from app.policy import DEFAULT_POLICY
 from app.reconcile import attempt
 from app.rules import decide
 
@@ -43,8 +42,26 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def load_policy(db) -> dict:
-    return db.policies.find_one(sort=[("effective_from", -1)], projection={"_id": 0}) or DEFAULT_POLICY
+def load_policy(db) -> dict | None:
+    return db.policies.find_one(
+        {"effective_from": {"$lte": merchant_day()}}, sort=[("effective_from", -1)], projection={"_id": 0},
+    )
+
+
+# What a stored case keeps of the customer and charge. The judge database user can read `cases`,
+# so private fields (billing contact, verified requesters, card fingerprint, requester email)
+# never go in; the admin read path re-attaches the billing contact from `customers`.
+_STORED_CUSTOMER = ("_id", "name", "tier")
+_STORED_CHARGE = ("_id", "order_id", "customer_id", "amount_cents", "refunded_cents", "disputed", "paid_at")
+
+
+def storable_facts(facts: dict) -> dict:
+    out = dict(facts)
+    if out.get("customer"):
+        out["customer"] = {k: out["customer"][k] for k in _STORED_CUSTOMER if k in out["customer"]}
+    if out.get("charge"):
+        out["charge"] = {k: out["charge"][k] for k in _STORED_CHARGE if k in out["charge"]}
+    return out
 
 
 def _held(policy: dict, reason: str, clause: str | None, amount: int, next_action: str) -> Decision:
@@ -69,19 +86,30 @@ def suggest_for_vague_order(db, claim: Claim) -> Claim:
     return claim
 
 
-def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client):
-    """Check 9 and the Stripe call. Returns the final Decision; mutates nothing else."""
+def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client, overrides):
+    """Check 9 and the Stripe call. Returns the final decision and records a racing winner in the facts."""
     amount = decision.amount_cents
     charge = facts["charge"]
     day = merchant_day()
     ensure_budget_day(db, day, policy["limits"]["per_day_cents"])
     result = ledger.reserve(client, db, case_id, decision.entitlement_id, charge["_id"], amount, day)
+    if result == "replayed" and decision.reason == "eligible_intro_guarantee":
+        # A different charge can win the shared card key after our fact lookup.
+        # Apply the ordinary policy to this charge, with a separate :full key.
+        winner = db.entitlements.find_one({"_id": decision.entitlement_id})
+        if winner and winner["charge_id"] != charge["_id"]:
+            facts["intro_entitlement"] = winner
+            decision = decide(claim, facts, policy, overrides)
+            if decision.outcome != "refunded":
+                return decision
+            result = ledger.reserve(client, db, case_id, decision.entitlement_id, charge["_id"], amount, day)
     if result == "reserved":
         ent = db.entitlements.find_one({"_id": decision.entitlement_id})
         execute(db, ent, stripe_client)
         return decision
     if result == "replayed":
         ent = db.entitlements.find_one({"charge_id": charge["_id"]}) or {}
+        facts["existing_entitlement"] = ent
         return decision.model_copy(update={
             "outcome": "replayed", "reason": "replayed", "clause_id": None,
             "entitlement_id": ent.get("_id", decision.entitlement_id), "next_action": None})
@@ -93,15 +121,25 @@ def _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, st
 
 def _run(client, db, case_id, claim, policy, stripe_client, overrides=frozenset()):
     facts = load_facts(db, claim)
-    decision = decide(claim, facts, policy, overrides)
+    if policy is None:
+        charge = facts.get("charge") or {}
+        decision = _held(None, "policy_unavailable", None, charge.get("amount_cents", 0),
+                         "Verify the effective merchant policy")
+    else:
+        decision = decide(claim, facts, policy, overrides)
     ledger.event(db, case_id, decision.entitlement_id, "decided",
                  {"outcome": decision.outcome, "reason": decision.reason, "stage": "rules"})
     if decision.outcome == "refunded":
-        final = _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client)
+        final = _reserve_and_execute(client, db, case_id, claim, facts, decision, policy, stripe_client, overrides)
         if final is not decision:
             ledger.event(db, case_id, final.entitlement_id, "decided",
                          {"outcome": final.outcome, "reason": final.reason, "stage": "ledger"})
         decision = final
+    if decision.outcome != "refunded":
+        day = merchant_day()
+        budget = db.budget_days.find_one({"_id": day}) or {
+            "_id": day, "reserved_cents": 0, "cap_cents": policy["limits"]["per_day_cents"]}
+        facts["decision_budget"] = budget
     return facts, decision
 
 
@@ -140,7 +178,7 @@ def process_claim(client, db, claim: Claim, proposal: dict | None = None, stripe
     except Exception as e:  # fail closed: a hold, never a guess
         facts, decision = _fail_closed(db, case_id, policy, e)
     db.cases.update_one({"_id": case_id}, {"$set": {
-        "facts": facts, "decision": decision.model_dump(),
+        "facts": storable_facts(facts), "decision": decision.model_dump(),
         "decision_ms": round((time.perf_counter() - t0) * 1000)}})
     return db.cases.find_one({"_id": case_id})
 
@@ -180,7 +218,7 @@ def review_case(client, db, case_id: str, action: str, reviewer: str, reason: st
     policy = load_policy(db)
     facts, new = _run(client, db, case_id, claim, policy, stripe_client, frozenset(overrides))
     db.cases.update_one({"_id": case_id}, {"$set": {
-        "claim": claim.model_dump(), "facts": facts, "decision": new.model_dump(),
+        "claim": claim.model_dump(), "facts": storable_facts(facts), "decision": new.model_dump(),
         "review": {"action": "approve", "reviewer": reviewer, "reason": reason, "at": _now()}}})
     if order_id and claim.sender_email and claim.order_ref:
         note = (f"Reviewer note on case {case_id}: when {claim.sender_email} says "

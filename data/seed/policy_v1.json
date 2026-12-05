@@ -39,6 +39,12 @@
       "number": 5,
       "title": "No automatic partial refunds",
       "text": "The agent refunds the full charge once. It never makes a partial refund automatically, and a refund never exceeds the charge's verified remaining balance. If the remaining balance is below the full refund, the case goes to review."
+    },
+    {
+      "id": "C6",
+      "number": 6,
+      "title": "Introductory guarantee",
+      "text": "The introductory money-back guarantee may be used once per payment card. A later claim on the same card is evaluated under the ordinary refund policy."
     }
   ]
 }

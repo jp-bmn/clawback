@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
 from app.models import Claim
 
@@ -33,7 +33,7 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b")
 PHONE = re.compile(r"(?<!\d)\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)")
 LONG_NUMBER = re.compile(r"(?<![\w.])(?:\d[ -]?){8,18}\d(?![\w.])")  # 9-19 digits
-SHORT_NUMBER = re.compile(r"(?<![\w.])\d{4,8}(?![\w.])")
+SHORT_NUMBER = re.compile(r"(?<!\bORD-)(?<![\w.])\d{4,8}(?![\w.])", re.I)
 # Phrases that mean "send the money somewhere". Kept narrow on purpose so a line
 # like "I paid with my bank card for order 1042" doesn't trigger a redirect flag.
 PAYOUT_PHRASE = re.compile(
@@ -85,8 +85,8 @@ class Extraction(BaseModel):
 
     order_ref: str | None
     remedy: str
-    amount_cents: int | None
-    new_destination_requested: bool
+    amount_cents: StrictInt | None = Field(ge=0)
+    new_destination_requested: StrictBool
     quote: str
 
 
@@ -96,7 +96,8 @@ Return JSON only. Do not decide whether a refund is owed.
 Fields:
 - order_ref: the order number or the customer's exact words for the order
   (for example "my last order"). null if no order is mentioned.
-- remedy: "refund" for money back, "credit" for store credit, "unclear" otherwise.
+- remedy: "refund" for money back, "intro_guarantee" for the introductory money-back guarantee,
+  "credit" for store credit, "unclear" otherwise.
 - amount_cents: the amount the customer asks for, in integer cents. null if none.
 - new_destination_requested: true if the customer asks for money to go anywhere
   other than the original payment method (new card, bank account, wire, PayPal,
@@ -138,9 +139,7 @@ class IntakeResult:
 
 def _normalize(x: Extraction) -> Extraction:
     remedy = x.remedy.strip().lower()
-    x.remedy = remedy if remedy in ("refund", "credit") else "unclear"
-    if x.amount_cents is not None and x.amount_cents < 0:
-        x.amount_cents = None
+    x.remedy = remedy if remedy in ("refund", "intro_guarantee", "credit") else "unclear"
     x.quote = x.quote.strip()[:300]
     if x.order_ref is not None and not x.order_ref.strip():
         x.order_ref = None

@@ -43,7 +43,7 @@ def create_app(mode: str, upstream: str | None = None, transport: httpx.AsyncBas
     if mode not in DEFAULTS:
         raise ValueError("mode must be 'judge' or 'admin'")
     base = (upstream or DEFAULTS[mode][0]).rstrip("/")
-    token = (admin_token if admin_token is not None else os.environ.get("ADMIN_TOKEN", "")).strip() if mode == "admin" else ""
+    admin_token = os.environ.get("ADMIN_TOKEN", "").strip() if mode == "admin" else ""
     app = FastAPI(title=f"Clawback web ({mode})")
     app.mount("/ui", StaticFiles(directory=ROOT, html=True), name="ui")
 
@@ -66,7 +66,7 @@ def create_app(mode: str, upstream: str | None = None, transport: httpx.AsyncBas
         full = "/" + path
         if mode == "judge" and not _judge_allowed(request.method, full):
             return Response("read-only judge view", status_code=405 if request.method != "GET" else 404)
-        headers = {}
+        headers = {"X-Admin-Token": admin_token} if admin_token else {}
         if request.headers.get("content-type"):
             headers["content-type"] = request.headers["content-type"]
         if token:

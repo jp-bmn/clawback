@@ -76,23 +76,15 @@ def test_unreachable_api_is_a_502_with_detail():
     assert r.status_code == 502 and "unreachable" in r.json()["detail"]
 
 
-def test_admin_proxy_adds_the_admin_token_header_not_the_browser():
+@pytest.mark.parametrize("mode,expected", [("admin", "demo-token"), ("judge", None)])
+def test_only_the_private_proxy_supplies_server_configured_token(monkeypatch, mode, expected):
+    monkeypatch.setenv("ADMIN_TOKEN", "demo-token")
     seen = []
 
-    def handler(request: httpx.Request):
-        seen.append(request.headers.get("x-admin-token"))
+    def handler(request):
+        seen.append(request.headers.get("X-Admin-Token"))
         return httpx.Response(200, json={})
-    client = TestClient(create_app("admin", "http://api", httpx.MockTransport(handler), admin_token="s3cret"))
-    client.get("/admin/queue", headers={"x-admin-token": "browser-supplied"})
-    assert seen == ["s3cret"]  # the proxy's token wins; nothing from the page is trusted
 
-
-def test_judge_proxy_never_sends_an_admin_token():
-    seen = []
-
-    def handler(request: httpx.Request):
-        seen.append(request.headers.get("x-admin-token"))
-        return httpx.Response(200, json={})
-    client = TestClient(create_app("judge", "http://api", httpx.MockTransport(handler), admin_token="s3cret"))
-    client.get("/queue")
-    assert seen == [None]
+    client = TestClient(create_app(mode, "http://api", httpx.MockTransport(handler)))
+    assert client.get("/budget/today", headers={"X-Admin-Token": "browser-value"}).status_code == 200
+    assert seen == [expected]

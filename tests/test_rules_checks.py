@@ -190,7 +190,7 @@ def test_intro_guarantee_already_used_is_normal_refund_with_note():
 def test_intro_guarantee_used_but_outside_window_still_evaluated_normally():
     f = facts(days=45, intro_entitlement={"_id": "fp_1:intro_guarantee"})
     d = run(claim(remedy="intro_guarantee"), f)
-    assert d.outcome == "no_cash_entitlement" and "promo_already_used: intro guarantee is once per payment card" in d.notes
+    assert d.outcome == "no_cash_entitlement" and "promo_already_used: C6 limits the intro guarantee to once per payment card" in d.notes
 
 
 def test_intro_guarantee_without_fingerprint():

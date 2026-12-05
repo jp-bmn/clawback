@@ -10,7 +10,10 @@ from pipeline_fixtures import claim, env, run  # noqa: F401
 
 
 def test_portal_request_is_a_verified_requester_and_never_calls_stripe_directly(env):
-    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    def llm(_):
+        return json.dumps({"order_ref": None, "remedy": "unclear", "quote": "wrong item",
+                           "new_destination_requested": False, "amount_cents": None})
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe, llm=llm)))
     r = api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1042",
                                            "remedy": "refund", "message": "wrong item"})
     assert r.status_code == 200
@@ -101,6 +104,38 @@ def test_judge_app_works_with_the_real_read_only_user(env):
 
 
 
+def test_stored_cases_hold_no_private_customer_data_but_the_admin_receipt_still_has_the_contact(env):
+    """The judge database user reads `cases`, so the billing contact (and the other private
+    customer fields) must not be stored there; only the admin read path re-attaches the contact."""
+    from app import pipeline
+
+    case = run(env, claim("1042"))
+    stored = json.dumps(env.db.cases.find_one({"_id": case["_id"]}), default=str)
+    for secret in ("cfo@acme-supply.com", "fp_acme", "verified_requesters", "known_domains"):
+        assert secret not in stored
+    assert env.db.cases.find_one({"_id": case["_id"]})["facts"]["customer"] == {
+        "_id": "cus_acme", "name": "Acme Supply", "tier": "standard"}
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    admin = api.get(f"/admin/receipts/{case['_id']}").json()["receipt"]
+    assert admin["confirmed"]["billing_contact"] == "cfo@acme-supply.com"
+    # and a reviewer approving a hold keeps the stored facts private too
+    held = run(env, claim("1043", new_destination_requested=True))
+    pipeline.review_case(env.client, env.db, held["_id"], "approve", "rev", "verified by phone", stripe_client=env.stripe)
+    assert "cfo@acme-supply.com" not in json.dumps(env.db.cases.find_one({"_id": held["_id"]}), default=str)
+
+
+def test_judge_user_cannot_read_the_billing_contact_anywhere_it_can_read(env):
+    from helpers import eventually, setup_roles_db, user_client
+
+    case = run(env, claim("1042"))
+    setup_roles_db(env.client, env.db.name)
+    judge = user_client(env.db.name, "clawback_judge", "judge-pw-test")[env.db.name]
+    seen = eventually(lambda: [json.dumps(d, default=str) for c in ("cases", "events", "budget_days")
+                               for d in judge[c].find()])
+    assert seen and not any("cfo@acme-supply.com" in s or "fp_acme" in s for s in seen)
+    assert case["_id"] in " ".join(seen)
+
+
 def test_admin_results_report_observed_counts_statuses_and_timing(env):
     env.stripe.script = ["pending"]
     api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
@@ -127,3 +162,15 @@ def test_results_use_sample_median_and_nearest_rank_p95(env, samples, middle, p9
     api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
     timing = api.get("/admin/results").json()["decision_time"]
     assert (timing["median_ms"], timing["p95_ms"]) == (middle, p95)
+
+
+def test_sanitize_legacy_cases_preserves_the_ledger_and_can_be_repeated(env):
+    from app.sanitize_cases import sanitize_cases
+
+    case = run(env, claim("1042"))
+    env.db.cases.update_one({"_id": case["_id"]}, {"$set": {
+        "facts.customer.billing_contact": "sensitive", "facts.charge.requester_email": "sensitive"}})
+    assert sanitize_cases(env.db) == 1
+    assert sanitize_cases(env.db) == 0
+    assert env.db.cases.find_one({"_id": case["_id"]}) == case
+    assert env.db.customers.find_one({"_id": "cus_acme"})["billing_contact"]
