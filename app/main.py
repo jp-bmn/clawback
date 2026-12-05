@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
-from app import intake, pipeline
+from app.settings import PRIVATE_API_SETTINGS, load_settings
 from app.db import ensure_budget_day, get_client, get_db, merchant_day
 from app.models import Claim
 from app.receipts import STRIPE_EVENTS, build_receipt, judge_view, processor_state
@@ -73,12 +73,25 @@ def _receipt(db, case: dict, admin: bool = False):
     events = list(db.events.find({"case_id": case["_id"]}, {"_id": 0}))
     decision = case.get("decision") or {}
     processor_events = None
-    if decision.get("outcome") == "replayed" and decision.get("entitlement_id"):
-        processor_events = list(db.events.find({
-            "entitlement_id": decision["entitlement_id"],
-            "type": {"$in": ["stripe_result", "stripe_unreachable"]},
-        }).sort([("at", 1), ("_id", 1)]))
-    return build_receipt(_with_billing_contact(db, case) if admin else case, events, processor_events=processor_events)
+    original_case_id = None
+    if decision.get("outcome") == "replayed":
+        existing = (case.get("facts") or {}).get("existing_entitlement") or {}
+        original_case_id = existing.get("case_id")
+        entitlement_id = decision.get("entitlement_id") or existing.get("_id")
+        if entitlement_id:
+            processor_events = list(db.events.find({
+                "entitlement_id": entitlement_id,
+                "type": {"$in": ["stripe_result", "stripe_unreachable"]},
+            }).sort([("at", 1), ("_id", 1)]))
+            if not original_case_id:
+                # Older case snapshots may omit the entitlement's originating case.
+                reservation = db.events.find_one(
+                    {"entitlement_id": entitlement_id, "type": "reserved"}, {"case_id": 1})
+                original_case_id = (reservation or {}).get("case_id")
+    receipt = build_receipt(_with_billing_contact(db, case) if admin else case, events,
+                            processor_events=processor_events)
+    receipt.original_case_id = original_case_id
+    return receipt
 
 
 def _case_view(db, case: dict, redact: bool = False, admin: bool = False) -> dict:
@@ -106,6 +119,12 @@ def _stripe_statuses(db, cases: list[dict]) -> dict[str, str | None]:
             events = by_entitlement.get(decision["entitlement_id"], events)
         statuses[case["_id"]] = processor_state(case, events)[0]
     return statuses
+
+
+def _queue(db, limit):
+    fields = {"request_id": 1, "thread_id": 1, "decision": 1, "created_at": 1}
+    cases = db.cases.find({}, fields).sort("created_at", -1).limit(max(1, min(limit, 500)))
+    return _queue_rows(db, list(cases))
 
 
 def _queue_rows(db, cases: list[dict]) -> list[dict]:
@@ -166,7 +185,11 @@ class FeedbackIn(BaseModel):
 
 
 def create_app(deps: Deps | None = None) -> FastAPI:
-    deps = deps or Deps("app")
+    if deps is None:
+        load_settings(*PRIVATE_API_SETTINGS)
+        deps = Deps("app")
+    from app import intake, pipeline
+
     api = FastAPI(title="Clawback (private API)")
 
     def require_admin(authorization: str | None = Header(None), x_admin_token: str | None = Header(None)):
@@ -249,7 +272,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     @api.get("/admin/queue", dependencies=admin)
     def admin_queue(limit: int = 100):
-        return _queue_rows(deps.db, list(deps.db.cases.find().sort("created_at", -1).limit(max(1, min(limit, 500)))))
+        return _queue(deps.db, limit)
 
     @api.get("/admin/receipts/{case_id}", dependencies=admin)
     def admin_receipt(case_id: str):
@@ -300,7 +323,9 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
 def create_judge_app(deps: Deps | None = None) -> FastAPI:
     """Read-only. GET routes only, and the database user cannot write even if one were added."""
-    deps = deps or Deps("judge")
+    if deps is None:
+        load_settings("MONGODB_URI_JUDGE", "MONGODB_DB")
+        deps = Deps("judge")
     api = FastAPI(title="Clawback (judge view)")
 
     @api.get("/health")
@@ -309,7 +334,7 @@ def create_judge_app(deps: Deps | None = None) -> FastAPI:
 
     @api.get("/queue")
     def queue(limit: int = 100):
-        return _queue_rows(deps.db, list(deps.db.cases.find().sort("created_at", -1).limit(max(1, min(limit, 500)))))
+        return _queue(deps.db, limit)
 
     @api.get("/receipts/{case_id}")
     def receipt(case_id: str):
@@ -325,5 +350,10 @@ def create_judge_app(deps: Deps | None = None) -> FastAPI:
     return api
 
 
-app = create_app()
-judge_app = create_judge_app()
+def __getattr__(name):
+    # Uvicorn imports one ASGI target. Initialize only that service's configuration.
+    if name not in ("app", "judge_app"):
+        raise AttributeError(name)
+    application = create_app() if name == "app" else create_judge_app()
+    globals()[name] = application
+    return application

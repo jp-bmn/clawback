@@ -359,6 +359,8 @@ def check_target(expected_by_order):
 
 
 def main(argv=None, client=None):
+    from app.settings import load_settings
+    load_settings("STRIPE_SECRET_KEY", "MONGODB_URI_APP", "MONGODB_DB")
     ap = argparse.ArgumentParser(prog="python -m app.stripe_charges", description=__doc__.split("\n")[0])
     ap.add_argument("--charges", default="data/seed/charges.json")
     ap.add_argument("--customers", default="data/seed/customers.json")

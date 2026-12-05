@@ -37,8 +37,10 @@ export function answers(r) {
 
   const id = r.stripe_refund_id;
   let happened;
-  if (r.outcome === "replayed") {
-    happened = { text: id ? `Same refund as before: ${id} (${r.stripe_status ?? "status not recorded"}).` : "Points at the existing refund; its Stripe status is not recorded here.", tone: "info" };
+  if (r.review_action === "deny") {
+    happened = { text: "The reviewer denied this request. Review is closed.", tone: "neutral" };
+  } else if (r.outcome === "replayed") {
+    happened = { text: id ? `Same refund as before: ${id} (${r.stripe_status ?? "status not recorded"}).` : "The original entitlement was reused. A Stripe refund ID is unavailable.", tone: "info" };
   } else if (r.stripe_status == null) {
     happened = { text: r.outcome === "credit_offer_pending"
       ? "Offer recorded for review. Nothing was sent to Stripe; no cash or credit moved."

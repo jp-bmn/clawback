@@ -31,6 +31,7 @@ STRIPE_EVENTS = ("stripe_result", "stripe_unreachable")
 
 class Receipt(BaseModel):
     case_id: str
+    original_case_id: str | None = None
     request_id: str
     thread_id: str
     said: dict[str, Any]  # what the customer said (untrusted)

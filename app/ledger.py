@@ -46,7 +46,8 @@ def reserve(client, db, case_id, ent_id, charge_id, amount_cents, day, *, save_c
     def txn(session):
         db.entitlements.insert_one(
             {"_id": ent_id, "charge_id": charge_id, "case_id": case_id,
-             "amount_cents": amount_cents, "day": day, "status": "authorized"},
+             "amount_cents": amount_cents, "day": day, "status": "authorized",
+             "reserved_at": datetime.now(timezone.utc)},
             session=session,
         )
         got = db.budget_days.find_one_and_update(
