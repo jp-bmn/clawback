@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clawback · judge view</title>
+<link rel="stylesheet" href="../shared/style.css">
+</head>
+<body data-mode="judge">
+<header class="top">
+  <h1>Clawback</h1><span class="mode">Read-only · redacted</span>
+  <nav><a class="on" href="./">Queue</a></nav>
+  <div class="budget" id="budget"></div>
+</header>
+<main>
+  <section>
+    
+    <div class="card">
+      <h2>Queue <span class="mute" id="count"></span></h2>
+      <div class="msg err" id="conn"></div>
+      <div class="mute" id="compare-note" style="font-size:12.5px;margin-bottom:6px"></div>
+      <div id="queue"></div>
+    </div>
+  </section>
+  <section id="detail"></section>
+</main>
+<script type="module" src="../shared/dashboard.js"></script>
+</body>
+</html>
