@@ -345,3 +345,13 @@ def test_decide_does_not_mutate_inputs():
     f = facts(); before = repr(f)
     run(f=f)
     assert repr(f) == before
+
+
+@pytest.mark.parametrize(("missing", "remedy"), [
+    ("C1", "refund"), ("C3", "refund"), ("C4", "refund"), ("C5", "refund"),
+    ("C6", "intro_guarantee"), ("C2", "credit"),
+])
+def test_missing_governing_clause_never_authorizes_cash_or_credit(missing, remedy):
+    policy = {**DEFAULT_POLICY, "clauses": [c for c in DEFAULT_POLICY["clauses"] if c["id"] != missing]}
+    decision = decide(claim(remedy=remedy), facts(), policy)
+    assert decision.reason == "policy_unavailable" and decision.entitlement_id is None

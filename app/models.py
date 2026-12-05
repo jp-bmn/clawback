@@ -12,7 +12,7 @@ Facts dict (produced by app/facts.py, consumed by app/rules.py and app/receipts.
       "requester_customer_id": str | None, # account the sender is verified for (any), else None
       "customer": {...} | None,            # owner of the charge (else the requester's account)
       "charge": {...} | None,              # resolved from order_ref or suggested_order_id
-      "order_resolution": "direct" | "suggested" | "none",
+      "order_resolution": "direct" | "suggested" | "none" | "ambiguous",
       "days_since_payment": int | None,    # whole New York days, paid_at -> today
       "existing_entitlement": {...} | None,  # any entitlement on this charge (replay)
       "intro_entitlement": {...} | None,   # "{card_fingerprint}:intro_guarantee" if it exists

@@ -16,7 +16,7 @@ DOMAIN_MAX_AGE_DAYS = 30
 def decide(
     claim: Claim, facts: dict, policy: dict, overrides: frozenset[str] = frozenset()
 ) -> Decision:
-    lim = policy["limits"]
+    lim = policy.get("limits") or {}
     charge = facts.get("charge")
     customer = facts.get("customer")
     charge_amount = recorded_cents((charge or {}).get("amount_cents")) or 0
@@ -39,8 +39,23 @@ def decide(
 
     # 1. Which order, and what remedy? An order is named by a digit in order_ref or a suggestion.
     named = bool(claim.suggested_order_id) or bool(re.search(r"\d", claim.order_ref or ""))
-    if "order" not in overrides and (claim.remedy == "unclear" or not named):
+    if facts.get("order_resolution") == "ambiguous" or (
+        "order" not in overrides and (claim.remedy == "unclear" or not named)
+    ):
         return held("ambiguous_request", None, "A reviewer picks the order; the note goes to Cognee")
+
+    clauses = {c.get("id") for c in policy.get("clauses") or []
+               if isinstance(c, dict) and isinstance(c.get("text"), str) and c["text"].strip()}
+    # The v1 rulebook has no authority without the governing terms and numeric limits.
+    required = {"C1", "C3", "C4", "C5"}
+    if claim.remedy == "intro_guarantee":
+        required.add("C6")
+    if not required.issubset(clauses) or not isinstance(lim, dict) or any(
+        recorded_cents(lim.get(k)) is None for k in
+        ("cash_refund_max_day", "per_refund_cents", "per_day_cents",
+         "gold_credit_offer_min_day", "gold_credit_offer_max_day")
+    ):
+        return held("policy_unavailable", None, "Verify the effective merchant policy")
 
     # 2. Refunds go only to the original method (before identity, even for unverified senders).
     if claim.new_destination_requested and "destination" not in overrides:
@@ -96,8 +111,6 @@ def decide(
     entitlement_id = f"{charge['_id']}:full"
     intro = False
     if claim.remedy == "intro_guarantee":
-        if not any(c.get("id") == "C6" for c in policy.get("clauses", [])):
-            return held("policy_unavailable", None, "Verify the introductory guarantee terms")
         if facts.get("intro_entitlement"):
             notes.append("promo_already_used: C6 limits the intro guarantee to once per payment card")
         elif customer.get("card_fingerprint"):
@@ -108,15 +121,15 @@ def decide(
 
     # 6. Window. Gemini's remedy never converts credit / no-cash to cash.
     credit_next = "Reviewer decides on the credit offer"
-    if days <= lim["cash_refund_max_day"]:
-        if claim.remedy == "credit":
-            return out("credit_offer_pending", "credit_requested", "C2", next_action=credit_next)
-    elif (
-        customer.get("tier") == "gold"
-        and lim["gold_credit_offer_min_day"] <= days <= lim["gold_credit_offer_max_day"]
-    ):
-        return out("credit_offer_pending", "gold_credit_window", "C2", next_action=credit_next)
-    else:
+    cash_window = days <= lim["cash_refund_max_day"]
+    gold_window = (not cash_window and customer.get("tier") == "gold"
+                   and lim["gold_credit_offer_min_day"] <= days <= lim["gold_credit_offer_max_day"])
+    if (cash_window and claim.remedy == "credit") or gold_window:
+        if "C2" not in clauses:
+            return held("policy_unavailable", None, "Verify the store-credit terms")
+        reason = "gold_credit_window" if gold_window else "credit_requested"
+        return out("credit_offer_pending", reason, "C2", next_action=credit_next)
+    if not cash_window:
         return out("no_cash_entitlement", "outside_cash_window", "C1")
 
     # 7. Always the full charge amount, never a partial.

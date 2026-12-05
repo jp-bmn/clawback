@@ -217,3 +217,19 @@ def test_replay_exposes_original_case_to_private_and_judge_views(env, legacy):
     admin = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
     assert judge.get(f"/receipts/{replay['_id']}").json()["original_case_id"] == original["_id"]
     assert admin.get(f"/admin/receipts/{replay['_id']}").json()["receipt"]["original_case_id"] == original["_id"]
+
+def test_portal_partial_amount_does_not_become_a_full_refund(env):
+    extraction = json.dumps({"order_ref": None, "remedy": "refund", "amount_cents": 500,
+                             "new_destination_requested": False, "quote": "Refund five dollars."})
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe, llm=lambda _: extraction)))
+    response = api.post("/portal/requests", json={"customer_id": "cus_acme", "order_id": "1042",
+                                                  "message": "Refund five dollars."})
+    assert response.json()["receipt"]["reason"] == "partial_not_automatic"
+    assert env.db.entitlements.count_documents({}) == 0 and not env.stripe.creates
+
+def test_portal_confirmed_amount_is_strict_integer_cents(env):
+    api = TestClient(create_app(Deps("app", env.client, env.db, env.stripe)))
+    form = {"customer_id": "cus_acme", "order_id": "1042", "amount_cents": 500}
+    assert api.post("/portal/requests", json=form).json()["receipt"]["reason"] == "partial_not_automatic"
+    assert api.post("/portal/requests", json={**form, "amount_cents": "500"}).status_code == 422
+    assert not env.stripe.creates

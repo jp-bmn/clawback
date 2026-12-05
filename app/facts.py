@@ -18,6 +18,10 @@ def _tokens(ref: str | None) -> list[str]:
     return _TOKEN.findall(ref or "")
 
 
+def ambiguous_order_ref(ref: str | None) -> bool:
+    return len({token.casefold() for token in _tokens(ref)}) > 1
+
+
 def _find_charge(db, ref: str | None):
     """Match digit-bearing tokens (and the raw string) against order_id and Stripe charge id."""
     if not ref:
@@ -100,8 +104,10 @@ def load_facts(db, claim, now: datetime | None = None, domain_lookup=None) -> di
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(NY).date()
 
-    charge, resolution = _find_charge(db, claim.order_ref), "direct"
-    if not charge:
+    ambiguous = ambiguous_order_ref(claim.order_ref)
+    charge = None if ambiguous else _find_charge(db, claim.order_ref)
+    resolution = "ambiguous" if ambiguous else "direct"
+    if not charge and not ambiguous:
         charge = _find_charge(db, claim.suggested_order_id)
         resolution = "suggested" if claim.suggested_order_id else "none"
     owner_id = charge["customer_id"] if charge else None

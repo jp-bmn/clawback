@@ -105,3 +105,28 @@ def test_invalid_money_extraction_is_held(amount):
     result = extract("negative", STAGE1, llm=fake({"order_ref": "1042", "remedy": "refund",
                      "amount_cents": amount, "new_destination_requested": False, "quote": "refund"}))
     assert not result.extraction_ok and result.claim.remedy == "unclear"
+
+
+@pytest.mark.parametrize("body,secret", [
+    ("Send the refund to bank account 1234567890", "1234567890"),
+    ("Bank account number:\n\n12345678", "12345678"),
+])
+def test_payout_fields_are_hidden_and_flagged_even_if_model_misses_them(body, secret):
+    def llm(prompt):
+        assert secret not in prompt
+        return json.dumps({"order_ref": "ORD-1001", "amount_cents": None, "remedy": "refund",
+                           "new_destination_requested": False, "quote": ""})
+
+    result = extract("t", body, llm)
+    assert result.extraction_ok and result.claim.new_destination_requested
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("Refund ORD-1001 or ORD-1002.", "ORD-1001 / ORD-1002"),
+    ("Refund orders 1042 and 1043.", "1042 / 1043"),
+])
+def test_model_cannot_pick_one_of_two_explicit_orders(body, expected):
+    result = extract("t", body, fake({
+        "order_ref": "ORD-1001", "amount_cents": None, "remedy": "refund",
+        "new_destination_requested": False, "quote": "Refund"}))
+    assert result.claim.order_ref == expected
