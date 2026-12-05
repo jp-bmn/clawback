@@ -45,7 +45,7 @@ function confirmed(r) {
     ["Order", c.order_id],
     ["Charge", c.charge_id],
     ["Charge amount", c.charge_amount_cents == null ? "—" : usd(c.charge_amount_cents)],
-    ["Already refunded", usd(c.refunded_cents)],
+    ["Already refunded", c.refunded_cents == null ? "—" : usd(c.refunded_cents)],
     ["Remaining at decision", c.remaining_cents == null ? "—" : usd(c.remaining_cents)],
     ["Paid", c.paid_at ? String(c.paid_at).slice(0, 10) : "—"],
     ["Disputed", yesNo(c.disputed)],

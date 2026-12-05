@@ -24,6 +24,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from app.models import recorded_cents
+
 STRIPE_EVENTS = ("stripe_result", "stripe_unreachable")
 
 
@@ -51,8 +53,12 @@ class Receipt(BaseModel):
 def _confirmed(facts: dict) -> dict:
     charge = facts.get("charge") or {}
     customer = facts.get("customer") or {}
-    amount = charge.get("amount_cents")
-    refunded = charge.get("refunded_cents", 0) or 0
+    amount = recorded_cents(charge.get("amount_cents"))
+    refunded = recorded_cents(charge.get("refunded_cents"))
+    remaining = None
+    if amount is not None and refunded is not None and refunded <= amount:
+        remaining = amount - refunded
+    disputed = charge.get("disputed")
     out = {
         "verified_requester": facts.get("verified_requester"),
         "customer_id": customer.get("_id"),
@@ -62,9 +68,9 @@ def _confirmed(facts: dict) -> dict:
         "charge_id": charge.get("_id"),
         "charge_amount_cents": amount,
         "refunded_cents": refunded,
-        "remaining_cents": (amount - refunded) if isinstance(amount, int) else None,
+        "remaining_cents": remaining,
         "paid_at": charge.get("paid_at"),
-        "disputed": charge.get("disputed"),
+        "disputed": disputed if isinstance(disputed, bool) else None,
     }
     if facts.get("domain_evidence"):
         out["domain_evidence"] = facts["domain_evidence"]
