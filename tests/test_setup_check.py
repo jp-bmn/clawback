@@ -58,10 +58,11 @@ def test_repeating_the_refund_check_returns_the_same_refund(db, clients):
 
 def test_admin_connection_fails_the_events_check_and_judge_with_write_access_fails(db, mongo_admin, clients):
     app, _ = clients
+    db.cases.insert_one({"_id": "__setup_check__"})
     rows = by_name(run_checks(mongo_admin, db, app, FakeStripe(), {}, judge_wait_s=0))
     assert rows["app_cannot_edit_events"] == (FAIL, "connected as a user that can edit events; use clawback_app")
     assert rows["judge_is_read_only"][0] == FAIL and "can insert into cases" in rows["judge_is_read_only"][1]
-    assert db.cases.count_documents({}) == 0  # probe doc removed
+    assert list(db.cases.find()) == [{"_id": "__setup_check__"}]
     assert rows["mongo_reachable"][0] == rows["transaction_commits"][0] == PASS
     assert rows["validators_present"][1].startswith("entitlements, budget_days, charges reject")
 
