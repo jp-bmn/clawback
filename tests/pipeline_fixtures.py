@@ -51,6 +51,8 @@ def days_ago(n):
 
 @pytest.fixture()
 def env(monkeypatch):
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
+    monkeypatch.delenv("ADMIN_AUTH_REQUIRED", raising=False)
     client = MongoClient(URI, serverSelectionTimeoutMS=1500)
     try:
         client.admin.command("ping")

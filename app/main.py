@@ -11,11 +11,14 @@ See docs/PRD.md, "API".
 """
 from __future__ import annotations
 
+import hmac
+import logging
+import os
 import time
 import uuid
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
@@ -28,9 +31,13 @@ from app.receipts import build_receipt, judge_view
 class Deps:
     """Lazily connects, so importing this module never needs credentials."""
 
-    def __init__(self, role: str, client=None, db=None, stripe_client=None, llm=None):
+    def __init__(self, role: str, client=None, db=None, stripe_client=None, llm=None,
+                 admin_token: str | None = None, admin_auth_required: bool | None = None):
         self.role, self._client, self._db = role, client, db
         self.stripe_client, self.llm = stripe_client, llm
+        self.admin_token = (admin_token if admin_token is not None else os.environ.get("ADMIN_TOKEN", "")).strip()
+        self.admin_auth_required = (admin_auth_required if admin_auth_required is not None
+                                    else os.environ.get("ADMIN_AUTH_REQUIRED", "") == "1")
 
     @property
     def client(self):
@@ -51,14 +58,25 @@ def _clean(doc: dict | None):
     return jsonable_encoder({k: v for k, v in doc.items() if k != "_id" or isinstance(v, str)})
 
 
-def _receipt(db, case: dict):
+def _with_billing_contact(db, case: dict) -> dict:
+    """Admin only: cases don't store the billing contact (the judge database user can read
+    `cases`), so look it up from `customers` for the receipt a reviewer needs."""
+    cust_id = ((case.get("facts") or {}).get("customer") or {}).get("_id")
+    cust = db.customers.find_one({"_id": cust_id}, {"billing_contact": 1}) if cust_id else None
+    if not cust or not cust.get("billing_contact"):
+        return case
+    facts = {**case["facts"], "customer": {**case["facts"]["customer"], "billing_contact": cust["billing_contact"]}}
+    return {**case, "facts": facts}
+
+
+def _receipt(db, case: dict, admin: bool = False):
     events = list(db.events.find({"case_id": case["_id"]}, {"_id": 0}))
     budget = db.budget_days.find_one({"_id": merchant_day()})
-    return build_receipt(case, events, budget)
+    return build_receipt(_with_billing_contact(db, case) if admin else case, events, budget)
 
 
-def _case_view(db, case: dict, redact: bool = False) -> dict:
-    r = _receipt(db, case)
+def _case_view(db, case: dict, redact: bool = False, admin: bool = False) -> dict:
+    r = _receipt(db, case, admin=admin)
     return {"case": None if redact else _clean(case),
             "receipt": jsonable_encoder(judge_view(r) if redact else r.model_dump())}
 
@@ -136,6 +154,24 @@ def create_app(deps: Deps | None = None) -> FastAPI:
     deps = deps or Deps("app")
     api = FastAPI(title="Clawback (private API)")
 
+    def require_admin(authorization: str | None = Header(None), x_admin_token: str | None = Header(None)):
+        """Guards every private write/read route. With no ADMIN_TOKEN the routes stay open (local dev)
+        unless ADMIN_AUTH_REQUIRED=1, in which case they fail closed."""
+        if not deps.admin_token:
+            if deps.admin_auth_required:
+                raise HTTPException(503, "admin auth is required but ADMIN_TOKEN is not set")
+            return
+        supplied = x_admin_token or ""
+        if authorization and authorization[:7].lower() == "bearer ":
+            supplied = authorization[7:].strip()
+        if not hmac.compare_digest(supplied.encode(), deps.admin_token.encode()):
+            raise HTTPException(401, "admin token required", headers={"WWW-Authenticate": "Bearer"})
+
+    admin = [Depends(require_admin)]
+    if not deps.admin_token:
+        logging.getLogger("clawback").warning(
+            "ADMIN_TOKEN is not set: private routes are unauthenticated. Keep port 8000 private.")
+
     def load_case(case_id: str) -> dict:
         case = deps.db.cases.find_one({"_id": case_id})
         if not case:
@@ -144,15 +180,15 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     @api.get("/health")
     def health():
-        return {"ok": True}
+        return {"ok": True, "admin_auth": bool(deps.admin_token)}
 
-    @api.post("/threads")
+    @api.post("/threads", dependencies=admin)
     def post_thread(body: ThreadIn):
         t0 = time.perf_counter()
         res = intake.extract(body.thread_id, body.raw_text, deps.llm)
         proposal = {"remedy": res.claim.remedy, "extraction_ok": res.extraction_ok, "error": res.error}
         case = pipeline.process_claim(deps.client, deps.db, res.claim, proposal, deps.stripe_client, t0)
-        out = _case_view(deps.db, case)
+        out = _case_view(deps.db, case, admin=True)
         out["decision_ms"] = case["decision_ms"]
         return out
 
@@ -196,34 +232,34 @@ def create_app(deps: Deps | None = None) -> FastAPI:
                  "outcome": (c.get("decision") or {}).get("outcome"),
                  "reason": (c.get("decision") or {}).get("reason")} for c in rows]
 
-    @api.get("/admin/queue")
+    @api.get("/admin/queue", dependencies=admin)
     def admin_queue(limit: int = 100):
         return _queue_rows(deps.db, list(deps.db.cases.find().sort("created_at", -1).limit(max(1, min(limit, 500)))))
 
-    @api.get("/admin/receipts/{case_id}")
+    @api.get("/admin/receipts/{case_id}", dependencies=admin)
     def admin_receipt(case_id: str):
-        return _case_view(deps.db, load_case(case_id))
+        return _case_view(deps.db, load_case(case_id), admin=True)
 
-    @api.get("/budget/today")
+    @api.get("/budget/today", dependencies=admin)
     def budget_today():
         ensure_budget_day(deps.db, merchant_day())
         return _budget(deps.db)
 
-    @api.get("/admin/results")
+    @api.get("/admin/results", dependencies=admin)
     def admin_results():
         """Observed case counts, stored Stripe statuses and decision times (release gate)."""
         return pipeline.results(deps.db)
 
-    @api.post("/cases/{case_id}/reconcile")
+    @api.post("/cases/{case_id}/reconcile", dependencies=admin)
     def reconcile_case(case_id: str):
         load_case(case_id)
         try:
             case = pipeline.reconcile_case(deps.db, case_id, deps.stripe_client)
         except pipeline.ReviewError as e:
             raise HTTPException(409, str(e))
-        return _case_view(deps.db, case)
+        return _case_view(deps.db, case, admin=True)
 
-    @api.post("/cases/{case_id}/review")
+    @api.post("/cases/{case_id}/review", dependencies=admin)
     def review(case_id: str, body: ReviewIn):
         try:
             case = pipeline.review_case(deps.client, deps.db, case_id, body.action, body.reviewer,
@@ -232,15 +268,15 @@ def create_app(deps: Deps | None = None) -> FastAPI:
             raise HTTPException(404, "case not found")
         except pipeline.ReviewError as e:
             raise HTTPException(409, str(e))
-        return _case_view(deps.db, case)
+        return _case_view(deps.db, case, admin=True)
 
-    @api.post("/cases/{case_id}/feedback")
+    @api.post("/cases/{case_id}/feedback", dependencies=admin)
     def feedback(case_id: str, body: FeedbackIn):
         try:
             case = pipeline.record_feedback(deps.db, case_id, body.reviewer, body.text)
         except KeyError:
             raise HTTPException(404, "case not found")
-        return _case_view(deps.db, case)
+        return _case_view(deps.db, case, admin=True)
 
     return api
 

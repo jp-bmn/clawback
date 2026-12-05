@@ -4,6 +4,7 @@ See docs/PRD.md, "Refund once" (reserve()).
 """
 from datetime import datetime, timezone
 
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.db import ensure_budget_day
@@ -48,7 +49,7 @@ def reserve(client, db, case_id, ent_id, charge_id, amount_cents, day) -> str:
         got = db.budget_days.find_one_and_update(
             {"_id": day, "$expr": {"$lte": [{"$add": ["$reserved_cents", amount_cents]}, "$cap_cents"]}},
             {"$inc": {"reserved_cents": amount_cents}},
-            session=session,
+            return_document=ReturnDocument.AFTER, session=session,
         )
         if got is None:
             raise _Abort("daily_budget")
@@ -60,7 +61,7 @@ def reserve(client, db, case_id, ent_id, charge_id, amount_cents, day) -> str:
         )
         if res.matched_count == 0:
             raise _Abort("balance_below_full")
-        event(db, case_id, ent_id, "reserved", {"amount_cents": amount_cents, "day": day}, session)
+        event(db, case_id, ent_id, "reserved", {"amount_cents": amount_cents, "day": day, "budget": got}, session)
 
     try:
         with client.start_session() as session:
