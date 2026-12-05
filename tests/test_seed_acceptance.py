@@ -437,13 +437,6 @@ def test_all_threads_in_seed_order_in_one_database(world, llm):
 
 # --------------------------------------------------------------------------- loader dates vs the day count
 
-PAID_AT_OFF_BY_ONE = pytest.mark.xfail(strict=True, reason=(
-    "MISMATCH data/seed/load.py vs app/facts.py: the loader stores paid_at as a date-only string "
-    "('2026-11-23' for days_ago=12); facts._as_utc reads it as 00:00 UTC, which is the previous evening in "
-    "New York, so days_since_payment comes out as days_ago + 1 (a day-30 charge is treated as day 31)"))
-
-
-@PAID_AT_OFF_BY_ONE
 @pytest.mark.parametrize("key", ["stage1_refund", "stage3_redirect", "over_limit", "gold_day45", "balance_below_full"])
 def test_days_since_payment_equals_the_seed_days_ago(world, key):
     world.llm = order_id_recovering_gemini
@@ -452,7 +445,6 @@ def test_days_since_payment_equals_the_seed_days_ago(world, key):
     assert world.cases[key]["facts"]["days_since_payment"] == world.charge(order)["days_ago"]
 
 
-@PAID_AT_OFF_BY_ONE
 def test_a_seed_charge_on_day_30_is_still_inside_the_cash_window(world):
     from datetime import datetime, timedelta
 
