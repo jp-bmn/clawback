@@ -39,9 +39,32 @@ def stranded(db, older_than_s: float = 0) -> list[dict]:
     id as the idempotency key is safe even if the original call is still in flight.
     """
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=older_than_s)
-    ids = [e["entitlement_id"] for e in db.events.find({"type": "reserved", "at": {"$lte": cutoff.replace(tzinfo=None)}},
-                                                       {"entitlement_id": 1})]
-    return list(db.entitlements.find({"status": "authorized", "_id": {"$in": ids}})) if ids else []
+    old = list(db.entitlements.find({"status": "authorized", "reserved_at": {"$lte": cutoff}}))
+    # Older versions timestamped only the reserved event. Look it up for each
+    # remaining legacy reservation, using the entitlement_id index.
+    for ent in db.entitlements.find({"status": "authorized", "reserved_at": {"$exists": False}}):
+        if db.events.find_one({"entitlement_id": ent["_id"], "type": "reserved",
+                               "at": {"$lte": cutoff}}, {"_id": 1}):
+            old.append(ent)
+    return old
+
+
+def refresh_pending(db, stripe_client=None, interval_s=60, limit=50):
+    """Refresh a bounded batch by known Stripe ID. Share the cooldown across workers."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=interval_s)
+    due = {"status": "pending", "stripe_refund_id": {"$type": "string", "$ne": ""},
+           "$or": [{"last_pending_check": {"$exists": False}}, {"last_pending_check": {"$lte": cutoff}}]}
+    count = 0
+    for _ in range(limit):
+        ent = db.entitlements.find_one_and_update(due, {"$set": {"last_pending_check": now}},
+                                                  sort=[("last_pending_check", 1)])
+        if ent is None:
+            break
+        attempt(db, ent, stripe_client)
+        count += 1
+    return count
+
 
 
 def reconcile(db, stripe_client=None, stop: threading.Event | None = None,
@@ -67,6 +90,7 @@ def reconcile(db, stripe_client=None, stop: threading.Event | None = None,
         while not stop.is_set():
             if time.monotonic() >= next_sweep:
                 next_sweep = time.monotonic() + stranded_every_s
+                attempts += refresh_pending(db, stripe_client)
                 for ent in stranded(db, stranded_after_s):
                     attempt(db, ent, stripe_client)
                     attempts += 1
@@ -80,6 +104,9 @@ def reconcile(db, stripe_client=None, stop: threading.Event | None = None,
 
 def main() -> None:
     from app.db import get_client, get_db
+    from app.settings import load_settings
+
+    load_settings("MONGODB_URI_APP", "MONGODB_DB", "STRIPE_SECRET_KEY")
 
     while True:
         client = None
